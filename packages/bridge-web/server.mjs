@@ -539,14 +539,14 @@ function buildPreviewPlayerHtml({
     #stage-wrap {
       position: fixed;
       inset: 0 0 68px 0;
-      display: flex;
-      align-items: center;
-      justify-content: center;
       overflow: hidden;
       background: #0B0A0D;
     }
     #stage-scaler {
-      position: relative;
+      position: absolute;
+      left: 50%;
+      top: 50%;
+      flex-shrink: 0;
       transform-origin: center center;
       background: #000000;
       border-radius: 10px;
@@ -575,7 +575,7 @@ function buildPreviewPlayerHtml({
     .hud-row {
       display: flex;
       align-items: center;
-      gap: 8px;
+      gap: 7px;
     }
     .hud-btn {
       background: #E8A86B;
@@ -584,7 +584,17 @@ function buildPreviewPlayerHtml({
       border-radius: 7px;
       font-weight: 700;
       font-size: 12px;
-      padding: 5px 11px;
+      padding: 5px 10px;
+      cursor: pointer;
+    }
+    .hud-btn-secondary {
+      background: #1E1B24;
+      color: #F4EFE8;
+      border: 1px solid #2B2635;
+      border-radius: 7px;
+      font-weight: 700;
+      font-size: 11.5px;
+      padding: 4px 8px;
       cursor: pointer;
     }
     .hud-select {
@@ -594,7 +604,7 @@ function buildPreviewPlayerHtml({
       border-radius: 7px;
       font-size: 11.5px;
       padding: 4px 6px;
-      max-width: 155px;
+      max-width: 145px;
     }
     .hud-meta {
       font-family: ui-monospace, monospace;
@@ -631,6 +641,7 @@ function buildPreviewPlayerHtml({
     <div class="hud-row">
       <span id="live-dot" class="live-dot" title="Connected to Termux dev session"></span>
       <button id="play-btn" class="hud-btn">Play</button>
+      <button id="mute-btn" class="hud-btn-secondary" title="Toggle Audio">Vol</button>
       <select id="comp-select" class="hud-select"></select>
       <span id="frame-label" class="hud-meta">0 / 120 · 60fps</span>
     </div>
@@ -643,12 +654,14 @@ function buildPreviewPlayerHtml({
       const wrap = document.getElementById("stage-wrap");
       const vc = document.getElementById("video-container");
       const playBtn = document.getElementById("play-btn");
+      const muteBtn = document.getElementById("mute-btn");
       const scrubber = document.getElementById("scrubber");
       const frameLabel = document.getElementById("frame-label");
       const compSelect = document.getElementById("comp-select");
       const liveDot = document.getElementById("live-dot");
 
       let playing = false;
+      let muted = false;
       let currentFrame = 0;
       let fps = ${bridgeConfig.fps};
       let totalFrames = ${bridgeConfig.totalFrames};
@@ -657,15 +670,103 @@ function buildPreviewPlayerHtml({
       let rafId = 0;
       let lastTick = 0;
 
+      // Real HTML5 audio engine synced to Remotion's registered <Audio> assets
+      const audioPool = new Map();
+      const latestAudioAssets = new Map();
+
+      function syncAudioFromRemotion(frame, forceSeek) {
+        if (typeof window.remotion_collectAssets === "function") {
+          try {
+            const collected = window.remotion_collectAssets() || [];
+            if (collected.length > 0) {
+              for (const asset of collected) {
+                if (asset && asset.type === "audio" && asset.src) {
+                  latestAudioAssets.set(asset.id || asset.src, asset);
+                }
+              }
+            }
+          } catch {
+            // Ignore collectAssets edge cases
+          }
+        }
+
+        const activeIds = new Set();
+        for (const [key, asset] of latestAudioAssets.entries()) {
+          activeIds.add(key);
+          let el = audioPool.get(key);
+          if (!el || el.dataset.origSrc !== asset.src) {
+            if (el) {
+              try { el.pause(); } catch {}
+            }
+            el = new Audio(asset.src);
+            el.dataset.origSrc = asset.src;
+            el.preload = "auto";
+            el.crossOrigin = "anonymous";
+            el.addEventListener("loadedmetadata", () => {
+              const t = Math.max(0, (Number(asset.audioStartFrame ?? 0) + currentFrame * Number(asset.playbackRate || 1)) / Math.max(1, fps));
+              try { el.currentTime = t; } catch {}
+              if (playing && el.paused) {
+                el.play().catch(() => {});
+              }
+            }, { once: true });
+            audioPool.set(key, el);
+          }
+
+          const targetVol = muted ? 0 : Math.max(0, Math.min(1, Number(asset.volume ?? 1)));
+          el.volume = targetVol;
+          el.muted = muted;
+          const rate = Number(asset.playbackRate || 1);
+          if (Number.isFinite(rate) && rate > 0 && Math.abs(el.playbackRate - rate) > 0.01) {
+            el.playbackRate = rate;
+          }
+
+          const startFrame = Number(asset.audioStartFrame ?? 0);
+          const relFrame = asset.mediaFrame !== undefined && asset.frame === frame
+            ? Number(asset.mediaFrame)
+            : startFrame + frame * rate;
+          const targetTime = Math.max(0, relFrame / Math.max(1, fps));
+
+          if (playing) {
+            if (forceSeek || Math.abs((el.currentTime || 0) - targetTime) > 0.22) {
+              try {
+                if (el.readyState >= 1) {
+                  el.currentTime = targetTime;
+                }
+              } catch {}
+            }
+            if (el.paused) {
+              el.play().catch(() => {});
+            }
+          } else {
+            if (!el.paused) el.pause();
+            if (forceSeek && el.readyState >= 1) {
+              try { el.currentTime = targetTime; } catch {}
+            }
+          }
+        }
+
+        for (const [key, el] of audioPool.entries()) {
+          if (!activeIds.has(key) && !el.paused) {
+            try { el.pause(); } catch {}
+          }
+        }
+      }
+
+      function pauseAllAudio() {
+        for (const el of audioPool.values()) {
+          try { el.pause(); } catch {}
+        }
+      }
+
       function fitStage() {
-        const availW = Math.max(100, wrap.clientWidth - 16);
-        const availH = Math.max(100, wrap.clientHeight - 16);
+        const availW = Math.max(100, wrap.clientWidth - 12);
+        const availH = Math.max(100, wrap.clientHeight - 12);
         const scale = Math.min(availW / compW, availH / compH);
         scaler.style.width = compW + "px";
         scaler.style.height = compH + "px";
         vc.style.width = compW + "px";
         vc.style.height = compH + "px";
-        scaler.style.transform = "scale(" + scale.toFixed(4) + ")";
+        scaler.style.transform = "translate(-50%, -50%) scale(" + scale.toFixed(4) + ")";
       }
       window.addEventListener("resize", fitStage);
 
@@ -675,6 +776,7 @@ function buildPreviewPlayerHtml({
         const sec = (currentFrame / Math.max(1, fps)).toFixed(2);
         frameLabel.textContent = currentFrame + "/" + totalFrames + " · " + sec + "s";
         playBtn.textContent = playing ? "Pause" : "Play";
+        muteBtn.textContent = muted ? "Muted" : "Vol";
       }
 
       async function waitForBridgeInit() {
@@ -706,17 +808,24 @@ function buildPreviewPlayerHtml({
         compSelect.appendChild(opt);
       }
       compSelect.addEventListener("change", () => {
+        pauseAllAudio();
         const u = new URL(location.href);
         u.searchParams.set("comp", compSelect.value);
         location.href = u.toString();
       });
 
-      function seekImmediate(frame) {
+      function seekImmediate(frame, forceAudioSeek = false) {
+        const prev = currentFrame;
         currentFrame = Math.max(0, Math.min(totalFrames - 1, Math.floor(frame)));
+        const looped = currentFrame < prev && prev > totalFrames - 15;
         const compId = st.compositionId || window.remotion_compositionId;
+        if (typeof window.remotion_setMediaEnabled === "function") {
+          window.remotion_setMediaEnabled(true, true);
+        }
         if (typeof window.remotion_setFrame === "function") {
           window.remotion_setFrame(currentFrame, compId, 0);
         }
+        syncAudioFromRemotion(currentFrame, forceAudioSeek || looped);
         updateHud();
       }
 
@@ -728,7 +837,7 @@ function buildPreviewPlayerHtml({
         if (deltaMs >= stepMs) {
           const advance = Math.max(1, Math.floor(deltaMs / stepMs));
           lastTick = now - (deltaMs % stepMs);
-          seekImmediate((currentFrame + advance) % Math.max(1, totalFrames));
+          seekImmediate((currentFrame + advance) % Math.max(1, totalFrames), false);
         }
         rafId = requestAnimationFrame(tick);
       }
@@ -736,26 +845,45 @@ function buildPreviewPlayerHtml({
       playBtn.addEventListener("click", () => {
         playing = !playing;
         lastTick = 0;
+        if (playing) {
+          syncAudioFromRemotion(currentFrame, true);
+          rafId = requestAnimationFrame(tick);
+        } else {
+          cancelAnimationFrame(rafId);
+          pauseAllAudio();
+        }
         updateHud();
-        if (playing) rafId = requestAnimationFrame(tick);
-        else cancelAnimationFrame(rafId);
+      });
+
+      muteBtn.addEventListener("click", () => {
+        muted = !muted;
+        syncAudioFromRemotion(currentFrame, false);
+        updateHud();
       });
 
       scrubber.addEventListener("input", () => {
         playing = false;
         cancelAnimationFrame(rafId);
-        seekImmediate(Number(scrubber.value));
+        pauseAllAudio();
+        seekImmediate(Number(scrubber.value), true);
       });
 
-      seekImmediate(0);
+      // Unlock audio playback on any first tap if WebView initially paused autoplay
+      wrap.addEventListener("click", () => {
+        if (playing) syncAudioFromRemotion(currentFrame, false);
+      });
+
+      seekImmediate(0, true);
       playing = true;
       updateHud();
+      syncAudioFromRemotion(0, true);
       rafId = requestAnimationFrame(tick);
 
       // Connect to Termux live-reload SSE stream
       try {
         const es = new EventSource("/__gpu_bridge/live-events");
         es.addEventListener("reload", () => {
+          pauseAllAudio();
           liveDot.style.background = "#E8A86B";
           location.reload();
         });
