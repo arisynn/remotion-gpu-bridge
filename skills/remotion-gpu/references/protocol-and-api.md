@@ -30,7 +30,10 @@ Invoke from Termux via:
 am start -a android.intent.action.VIEW -d "remotiongpu://status" com.remotion.gpubridge/.ui.MainActivity
 ```
 
-## 3. Native Remotion Headless Bootstrap (`/render-bridge`)
+## 3. Native Remotion Headless Bootstrap (`/render-bridge`) & Clean Dev Preview (`/preview-player`)
+
+- **Zero-Proot Native Termux Bundling (`v1.0.4+`):** `ensureRemotionBundle()` dynamically imports `<project>/node_modules/@remotion/bundler/dist/index.js` directly in Native Node.js Termux (`~8.38s` fresh bundle vs `~14.73s` via `proot-distro` — nearly 2x faster, zero glibc/Chromium needed).
+- **Clean Dev Preview (`remotion-gpu dev`):** Serves `/preview-player` (lightweight full-viewport scaled Remotion canvas + Play/Pause, Scrubber, Composition switcher) and SSE `/__gpu_bridge/live-events` (`event: reload`) so every `.tsx` save in Termux rebuilds natively and reloads the APK Preview tab automatically without heavy desktop Studio chrome or black-tile glitches.
 
 To render real Remotion v4 compositions (full React DOM, `<Img>`, `<Audio>`, `delayRender()`, `spring()`, `interpolate()`, SVG, Lottie, WebGL) without Remotion Studio UI chrome:
 

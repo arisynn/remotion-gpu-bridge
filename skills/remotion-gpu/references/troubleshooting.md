@@ -60,3 +60,21 @@ If you configured an optional `X-Bridge-Token` in the APK, export it in Termux o
 export REMOTION_GPU_TOKEN="your-secret-token"
 remotion-gpu doctor
 ```
+
+---
+
+## 6. Black Flickering Tiles / Glitches in Live Preview (While Render Is Clean)
+
+**Symptom:** Live preview in the APK shows flickering black rectangles on Adreno GPUs, while the rendered MP4 looks completely clean.
+
+**Cause & Fix (`v1.0.4+`):**
+1. Update to APK **`v1.0.4+`** (switches `previewWebView` from redundant `LAYER_TYPE_HARDWARE` double-FBO to native `LAYER_TYPE_NONE` + `offscreenPreRaster = true`).
+2. Prefer **`remotion-gpu dev --project ~/remotion-studio --comp <CompId>`** (serves the lightweight `/preview-player` without heavy desktop Remotion Studio timeline/inspector overhead, and auto-reloads via SSE on every edit in Native Node.js Termux without `proot-distro`).
+
+---
+
+## 7. Duplicate Mute Raw Video File in `Download/Remotion_Renders/`
+
+**Symptom:** Two MP4 files appear in `Download/Remotion_Renders/` and Android Gallery only shows the silent raw video.
+
+**Fix (`v1.0.3+`):** Update to APK + CLI **`v1.0.3+`**. When `--audio auto` or `--audio <file>` is used, the CLI automatically sends `publishToGallery: false`, muxes audio via FFmpeg, indexes ONLY the final video+audio MP4 via `POST /render/:jobId/publish`, and removes APK's internal raw cache via `DELETE /render/:jobId/cache`.
