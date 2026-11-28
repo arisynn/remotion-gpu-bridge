@@ -9,8 +9,10 @@ import com.remotion.gpubridge.capture.PixelCopyWebViewBackend
 import com.remotion.gpubridge.capture.VirtualDisplayWebViewBackend
 import com.remotion.gpubridge.encode.HardwareVideoEncoder
 import com.remotion.gpubridge.model.BridgeJson
+import com.remotion.gpubridge.model.CacheDeleteResponse
 import com.remotion.gpubridge.model.JobStatus
 import com.remotion.gpubridge.model.PreviewRequest
+import com.remotion.gpubridge.model.PublishResponse
 import com.remotion.gpubridge.model.RenderRequest
 import com.remotion.gpubridge.storage.RenderOutputPublisher
 import com.remotion.gpubridge.ui.MainActivity
@@ -42,6 +44,16 @@ import kotlin.math.round
 
 class RenderBusyException(message: String) : IllegalStateException(message)
 
+data class RenderHistoryItem(
+    val jobId: String,
+    val compositionId: String,
+    val outputPath: String,
+    val contentUri: String?,
+    val bytesWritten: Long,
+    val hasAudio: Boolean,
+    val timestampMs: Long = System.currentTimeMillis()
+)
+
 object JobManager {
 
     private const val TAG = "JobManager"
@@ -49,6 +61,7 @@ object JobManager {
     private const val PREFS_NAME = "remotion_gpu_bridge_prefs"
     private const val KEY_BRIDGE_TOKEN = "bridge_token"
     private const val MAX_LOG_LINES = 250
+    private const val MAX_HISTORY_ITEMS = 12
     private const val AUTO_MODE_FRAME0_TIMEOUT_MS = 5_000L
     private const val PROGRESS_EMIT_INTERVAL_MS = 80L
 
@@ -74,6 +87,9 @@ object JobManager {
 
     private val _logsFlow = MutableStateFlow<List<String>>(emptyList())
     val logsFlow: StateFlow<List<String>> = _logsFlow.asStateFlow()
+
+    private val _historyFlow = MutableStateFlow<List<RenderHistoryItem>>(emptyList())
+    val historyFlow: StateFlow<List<RenderHistoryItem>> = _historyFlow.asStateFlow()
 
     private val _sseEventsFlow = MutableSharedFlow<Pair<String, String>>(
         replay = 0,
@@ -143,6 +159,182 @@ object JobManager {
         val rendersDir = File(context.applicationContext.cacheDir, "renders")
         val file = File(rendersDir, "$jobId.mp4")
         return if (file.exists() && file.isFile && file.length() > 0L) file else null
+    }
+
+    fun getSafeRendersCacheDir(context: Context): File {
+        return File(context.applicationContext.cacheDir, "renders").apply { mkdirs() }
+    }
+
+    fun isValidJobId(jobId: String?): Boolean {
+        return !jobId.isNullOrBlank() && !jobId.contains("..") && safeJobIdRegex.matches(jobId)
+    }
+
+    /**
+     * Publishes a finalized (e.g., FFmpeg audio+video muxed) MP4 for [jobId] into Android MediaStore
+     * and updates job status + APK render history to point strictly to this final output.
+     */
+    fun publishFinalFromUploadedFile(
+        context: Context,
+        jobId: String,
+        uploadedFile: File,
+        desiredFilename: String,
+        hasAudio: Boolean
+    ): PublishResponse {
+        val published = RenderOutputPublisher.publish(context.applicationContext, uploadedFile, desiredFilename)
+        try {
+            if (uploadedFile.exists()) uploadedFile.delete()
+        } catch (_: Throwable) {
+            // Ignore temp upload delete failure
+        }
+
+        val publishedToGallery = !published.contentUri.isNullOrBlank() ||
+            published.displayPath.contains(RenderOutputPublisher.SUBDIR_NAME)
+
+        applyPublishedOutputToJob(
+            jobId = jobId,
+            displayPath = published.displayPath,
+            contentUri = published.contentUri,
+            bytesWritten = published.bytesWritten,
+            hasAudio = hasAudio,
+            publishedToGallery = publishedToGallery
+        )
+
+        return PublishResponse(
+            ok = true,
+            jobId = jobId,
+            publishedToGallery = publishedToGallery,
+            outputPath = published.displayPath,
+            contentUri = published.contentUri,
+            bytesWritten = published.bytesWritten,
+            hasAudio = hasAudio
+        )
+    }
+
+    /**
+     * Indexes an already-written final MP4 on shared storage (`/storage/emulated/0/...`) via
+     * Android MediaScanner without copying/duplicating the file.
+     */
+    fun publishFinalFromSharedPath(
+        context: Context,
+        jobId: String,
+        filePath: String,
+        desiredFilename: String?,
+        hasAudio: Boolean
+    ): PublishResponse {
+        val scanned = RenderOutputPublisher.scanExistingSharedFile(
+            context = context.applicationContext,
+            rawFilePath = filePath,
+            preferredDisplayName = desiredFilename
+        )
+            ?: return PublishResponse(
+                ok = false,
+                jobId = jobId,
+                publishedToGallery = false,
+                hasAudio = hasAudio,
+                fallbackToUpload = true,
+                error = "Could not index shared storage file via MediaScanner; upload final MP4 instead"
+            )
+
+        applyPublishedOutputToJob(
+            jobId = jobId,
+            displayPath = scanned.displayPath,
+            contentUri = scanned.contentUri,
+            bytesWritten = scanned.bytesWritten,
+            hasAudio = hasAudio,
+            publishedToGallery = true
+        )
+
+        return PublishResponse(
+            ok = true,
+            jobId = jobId,
+            publishedToGallery = true,
+            outputPath = scanned.displayPath,
+            contentUri = scanned.contentUri,
+            bytesWritten = scanned.bytesWritten,
+            hasAudio = hasAudio
+        )
+    }
+
+    fun deleteJobCache(context: Context, jobId: String): CacheDeleteResponse {
+        if (!isValidJobId(jobId)) {
+            throw IllegalArgumentException("Invalid jobId: $jobId")
+        }
+        val rendersDir = File(context.applicationContext.cacheDir, "renders")
+        var deletedCount = 0
+        var freedBytes = 0L
+        if (rendersDir.exists() && rendersDir.isDirectory) {
+            val targets = rendersDir.listFiles { f ->
+                f.isFile && (f.name == "$jobId.mp4" || f.name.startsWith("${jobId}_"))
+            }.orEmpty()
+            for (file in targets) {
+                val len = file.length()
+                if (file.delete()) {
+                    deletedCount++
+                    freedBytes += len
+                }
+            }
+        }
+        appendLog("Cleaned raw cache for $jobId ($deletedCount file(s), $freedBytes bytes freed)")
+        return CacheDeleteResponse(
+            ok = true,
+            jobId = jobId,
+            deletedFiles = deletedCount,
+            freedBytes = freedBytes
+        )
+    }
+
+    private fun applyPublishedOutputToJob(
+        jobId: String,
+        displayPath: String,
+        contentUri: String?,
+        bytesWritten: Long,
+        hasAudio: Boolean,
+        publishedToGallery: Boolean
+    ) {
+        val existing = getJobStatus(jobId) ?: JobStatus(
+            ok = true,
+            state = "completed",
+            jobId = jobId,
+            compositionId = "Main",
+            pct = 100.0
+        )
+        val updated = existing.copy(
+            ok = true,
+            state = "completed",
+            outputPath = displayPath,
+            contentUri = contentUri,
+            bytesWritten = if (bytesWritten > 0L) bytesWritten else existing.bytesWritten,
+            publishedToGallery = publishedToGallery,
+            hasAudio = hasAudio,
+            error = null
+        )
+
+        recentJobs[jobId] = updated
+        if (_statusFlow.value.jobId == jobId || _statusFlow.value.jobId == null) {
+            _statusFlow.value = updated
+        }
+        if (publishedToGallery) {
+            recordHistoryItem(
+                RenderHistoryItem(
+                    jobId = jobId,
+                    compositionId = updated.compositionId ?: "Main",
+                    outputPath = displayPath,
+                    contentUri = contentUri,
+                    bytesWritten = updated.bytesWritten,
+                    hasAudio = hasAudio
+                )
+            )
+        }
+        val tag = if (hasAudio) "Video + Audio" else "Video-only"
+        appendLog("Published final output ($tag) -> $displayPath")
+        emitSse("job.published", BridgeJson.encodeToString(updated))
+    }
+
+    private fun recordHistoryItem(item: RenderHistoryItem) {
+        synchronized(this) {
+            val filtered = _historyFlow.value.filterNot { it.jobId == item.jobId }
+            _historyFlow.value = (listOf(item) + filtered).take(MAX_HISTORY_ITEMS)
+        }
     }
 
     fun triggerPreview(context: Context, req: PreviewRequest) {
@@ -441,28 +633,67 @@ object JobManager {
             activeEncoder.release()
             encoder = null
 
-            val published = RenderOutputPublisher.publish(appContext, artifactFile, req.outputFilename)
             val totalElapsedSec = round2(((SystemClock.elapsedRealtime() - jobStartMs).coerceAtLeast(1L)) / 1000.0)
             val finalFps = round2(req.totalFrames / totalElapsedSec.coerceAtLeast(0.01))
 
-            val completed = _statusFlow.value.copy(
-                ok = true,
-                state = "completed",
-                frame = req.startFrame + req.totalFrames - 1,
-                pct = 100.0,
-                fpsRate = finalFps,
-                elapsedSec = totalElapsedSec,
-                etaSec = 0.0,
-                outputPath = published.displayPath,
-                downloadUrl = downloadUrl,
-                bytesWritten = published.bytesWritten,
-                error = null
-            )
-            updateStatus(completed, emitEvent = "job.completed")
-            appendLog(
-                "Completed $jobId in ${totalElapsedSec}s (${finalFps} fps) -> " +
-                    "${published.displayPath} (${published.bytesWritten} bytes)"
-            )
+            if (req.publishToGallery) {
+                val published = RenderOutputPublisher.publish(appContext, artifactFile, req.outputFilename)
+                val completed = _statusFlow.value.copy(
+                    ok = true,
+                    state = "completed",
+                    frame = req.startFrame + req.totalFrames - 1,
+                    pct = 100.0,
+                    fpsRate = finalFps,
+                    elapsedSec = totalElapsedSec,
+                    etaSec = 0.0,
+                    outputPath = published.displayPath,
+                    contentUri = published.contentUri,
+                    downloadUrl = downloadUrl,
+                    bytesWritten = published.bytesWritten,
+                    publishedToGallery = true,
+                    hasAudio = false,
+                    error = null
+                )
+                updateStatus(completed, emitEvent = "job.completed")
+                recordHistoryItem(
+                    RenderHistoryItem(
+                        jobId = jobId,
+                        compositionId = req.compositionId,
+                        outputPath = published.displayPath,
+                        contentUri = published.contentUri,
+                        bytesWritten = published.bytesWritten,
+                        hasAudio = false
+                    )
+                )
+                appendLog(
+                    "Completed $jobId in ${totalElapsedSec}s (${finalFps} fps) -> " +
+                        "${published.displayPath} (${published.bytesWritten} bytes)"
+                )
+            } else {
+                // Keep raw video-only MP4 strictly in internal cacheDir until CLI muxes audio & calls /publish
+                val rawBytes = artifactFile.length()
+                val completed = _statusFlow.value.copy(
+                    ok = true,
+                    state = "completed",
+                    frame = req.startFrame + req.totalFrames - 1,
+                    pct = 100.0,
+                    fpsRate = finalFps,
+                    elapsedSec = totalElapsedSec,
+                    etaSec = 0.0,
+                    outputPath = null,
+                    contentUri = null,
+                    downloadUrl = downloadUrl,
+                    bytesWritten = rawBytes,
+                    publishedToGallery = false,
+                    hasAudio = false,
+                    error = null
+                )
+                updateStatus(completed, emitEvent = "job.completed")
+                appendLog(
+                    "Completed raw GPU video $jobId in ${totalElapsedSec}s (${finalFps} fps, $rawBytes bytes) " +
+                        "— staged in cache (publishToGallery=false; awaiting audio mux)"
+                )
+            }
         } catch (ce: CancellationException) {
             appendLog("Render $jobId cancelled")
             try {

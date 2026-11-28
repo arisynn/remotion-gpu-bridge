@@ -34,6 +34,11 @@ export const ENDPOINTS = Object.freeze({
   cancel: "/cancel",
   job: (jobId) => `/jobs/${encodeURIComponent(jobId)}`,
   jobCancel: (jobId) => `/jobs/${encodeURIComponent(jobId)}/cancel`,
+  jobPublish: (jobId) => `/jobs/${encodeURIComponent(jobId)}/publish`,
+  jobCache: (jobId) => `/jobs/${encodeURIComponent(jobId)}/cache`,
+  renderOutput: (jobId) => `/render/${encodeURIComponent(jobId)}/output`,
+  renderPublish: (jobId) => `/render/${encodeURIComponent(jobId)}/publish`,
+  renderCache: (jobId) => `/render/${encodeURIComponent(jobId)}/cache`,
   artifact: (jobId) => `/artifacts/${encodeURIComponent(jobId)}`,
 });
 
@@ -54,6 +59,7 @@ export const SSE_EVENTS = Object.freeze({
   JOB_STARTED: "job.started",
   JOB_PROGRESS: "job.progress",
   JOB_COMPLETED: "job.completed",
+  JOB_PUBLISHED: "job.published",
   JOB_FAILED: "job.failed",
   JOB_CANCELLED: "job.cancelled",
 });

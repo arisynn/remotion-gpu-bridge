@@ -3,22 +3,25 @@ import assert from "node:assert/strict";
 import path from "node:path";
 import { spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
-import { CAPTURE_MODES, VIDEO_CODECS, parseBitrate } from "../../protocol/index.js";
+import { CAPTURE_MODES, ENDPOINTS, VIDEO_CODECS, parseBitrate } from "../../protocol/index.js";
 import { normalizeJobStatus } from "../src/client.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const CLI_BIN = path.resolve(__dirname, "../bin/remotion-gpu.mjs");
 
-test("protocol constants and parseBitrate", () => {
+test("protocol constants, endpoints, and parseBitrate", () => {
   assert.deepEqual(CAPTURE_MODES, ["auto", "virtual_display", "pixel_copy"]);
   assert.deepEqual(VIDEO_CODECS, ["h264", "hevc"]);
+  assert.equal(ENDPOINTS.renderOutput("job_1"), "/render/job_1/output");
+  assert.equal(ENDPOINTS.renderPublish("job_1"), "/render/job_1/publish");
+  assert.equal(ENDPOINTS.renderCache("job_1"), "/render/job_1/cache");
   assert.equal(parseBitrate("14M"), 14_000_000);
   assert.equal(parseBitrate("8000k"), 8_000_000);
   assert.equal(parseBitrate(12_000_000), 12_000_000);
   assert.throws(() => parseBitrate("not-a-bitrate"));
 });
 
-test("normalizeJobStatus maps Kotlin captureBackend and elapsedSec fields", () => {
+test("normalizeJobStatus maps Kotlin captureBackend, elapsedSec, and publish metadata", () => {
   const norm = normalizeJobStatus({
     jobId: "job_123",
     state: "completed",
@@ -31,6 +34,10 @@ test("normalizeJobStatus maps Kotlin captureBackend and elapsedSec fields", () =
     avgFrameMs: 67.5,
     elapsedSec: 10.21,
     etaSec: 0,
+    outputPath: "Download/Remotion_Renders/HelloMograph.mp4",
+    contentUri: "content://media/external/video/media/77",
+    publishedToGallery: true,
+    hasAudio: true,
   });
 
   assert.equal(norm.captureMode, "virtual_display_gl");
@@ -38,6 +45,9 @@ test("normalizeJobStatus maps Kotlin captureBackend and elapsedSec fields", () =
   assert.equal(norm.elapsedSec, 10.21);
   assert.equal(norm.elapsedMs, 10210);
   assert.equal(norm.pct, 100);
+  assert.equal(norm.contentUri, "content://media/external/video/media/77");
+  assert.equal(norm.publishedToGallery, true);
+  assert.equal(norm.hasAudio, true);
 });
 
 test("MCP stdio server responds to initialize and tools/list", async () => {
@@ -86,7 +96,7 @@ test("MCP stdio server responds to initialize and tools/list", async () => {
 
   assert.equal(responses[0].id, 1);
   assert.equal(responses[0].result.serverInfo.name, "remotion-gpu-bridge");
-  assert.equal(responses[0].result.serverInfo.version, "1.0.2");
+  assert.equal(responses[0].result.serverInfo.version, "1.0.3");
 
   assert.equal(responses[1].id, 2);
   const toolNames = responses[1].result.tools.map((t) => t.name);

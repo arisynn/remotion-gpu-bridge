@@ -3,12 +3,16 @@ package com.remotion.gpubridge.storage
 import android.content.ContentValues
 import android.content.Context
 import android.media.MediaScannerConnection
+import android.net.Uri
 import android.os.Build
 import android.os.Environment
 import android.provider.MediaStore
 import android.util.Log
 import androidx.annotation.RequiresApi
 import java.io.File
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicReference
 
 data class PublishedOutput(
     val displayPath: String,
@@ -45,6 +49,73 @@ object RenderOutputPublisher {
         }
     }
 
+    /**
+     * Scans an existing MP4 file already located in shared storage (`/storage/emulated/0/...`)
+     * into Android MediaStore / Gallery without copying or duplicating the file.
+     * Returns `null` if the file is outside shared storage or could not be indexed.
+     */
+    fun scanExistingSharedFile(
+        context: Context,
+        rawFilePath: String,
+        preferredDisplayName: String? = null,
+        timeoutMs: Long = 5_000L
+    ): PublishedOutput? {
+        val normalizedPath = normalizeSharedStoragePath(rawFilePath) ?: return null
+        val file = File(normalizedPath)
+        val bytes = try {
+            if (file.exists() && file.isFile) file.length() else 0L
+        } catch (_: Throwable) {
+            0L
+        }
+
+        val latch = CountDownLatch(1)
+        val scannedUri = AtomicReference<Uri?>(null)
+        try {
+            MediaScannerConnection.scanFile(
+                context.applicationContext,
+                arrayOf(normalizedPath),
+                arrayOf("video/mp4")
+            ) { _, uri ->
+                scannedUri.set(uri)
+                latch.countDown()
+            }
+            latch.await(timeoutMs, TimeUnit.MILLISECONDS)
+        } catch (t: Throwable) {
+            Log.w(TAG, "MediaScannerConnection.scanFile failed for $normalizedPath: ${t.message}")
+            return null
+        }
+
+        val uri = scannedUri.get() ?: return null
+        val displayPath = toFriendlyDisplayPath(normalizedPath, preferredDisplayName)
+        Log.i(TAG, "Indexed existing MP4 via MediaScanner: $displayPath -> $uri")
+        return PublishedOutput(
+            displayPath = displayPath,
+            contentUri = uri.toString(),
+            bytesWritten = bytes
+        )
+    }
+
+    internal fun normalizeSharedStoragePath(rawPath: String?): String? {
+        if (rawPath.isNullOrBlank()) return null
+        val trimmed = rawPath.trim()
+        val normalized = when {
+            trimmed.startsWith("/sdcard/") -> "/storage/emulated/0/${trimmed.removePrefix("/sdcard/")}"
+            trimmed.startsWith("/storage/emulated/0/") -> trimmed
+            else -> return null
+        }
+        if (normalized.contains("..")) return null
+        return normalized
+    }
+
+    internal fun toFriendlyDisplayPath(sharedPath: String, preferredName: String? = null): String {
+        val marker = "/storage/emulated/0/"
+        if (sharedPath.startsWith(marker)) {
+            return sharedPath.removePrefix(marker)
+        }
+        val name = preferredName?.takeIf { it.isNotBlank() } ?: sharedPath.substringAfterLast('/')
+        return "${Environment.DIRECTORY_DOWNLOADS}/$SUBDIR_NAME/$name"
+    }
+
     fun sanitizeFilename(raw: String): String {
         val base = raw
             .substringAfterLast('/')
@@ -66,6 +137,18 @@ object RenderOutputPublisher {
     ): PublishedOutput {
         val resolver = context.contentResolver
         val relativePath = "${Environment.DIRECTORY_DOWNLOADS}/$SUBDIR_NAME"
+
+        // Remove any previous MediaStore entry owned by this app with the exact same name
+        // to avoid creating "(1).mp4" duplicates on re-renders.
+        try {
+            resolver.delete(
+                MediaStore.Downloads.EXTERNAL_CONTENT_URI,
+                "${MediaStore.MediaColumns.DISPLAY_NAME} = ? AND (${MediaStore.MediaColumns.RELATIVE_PATH} = ? OR ${MediaStore.MediaColumns.RELATIVE_PATH} = ?)",
+                arrayOf(safeName, relativePath, "$relativePath/")
+            )
+        } catch (_: Throwable) {
+            // Non-fatal if another app owns an entry with this name
+        }
 
         val values = ContentValues().apply {
             put(MediaStore.MediaColumns.DISPLAY_NAME, safeName)

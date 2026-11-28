@@ -27,7 +27,36 @@ data class RenderRequest(
     val captureMode: String = "auto",
     val deviceScaleFactor: Float = 1.0f,
     val timeoutPerFrameMs: Long = 15_000L,
-    val outputFilename: String = "remotion_gpu_render.mp4"
+    val outputFilename: String = "remotion_gpu_render.mp4",
+    val publishToGallery: Boolean = true
+)
+
+@Serializable
+data class PublishRequest(
+    val filePath: String? = null,
+    val filename: String? = null,
+    val hasAudio: Boolean = true
+)
+
+@Serializable
+data class PublishResponse(
+    val ok: Boolean,
+    val jobId: String,
+    val publishedToGallery: Boolean = false,
+    val outputPath: String? = null,
+    val contentUri: String? = null,
+    val bytesWritten: Long = 0L,
+    val hasAudio: Boolean = false,
+    val fallbackToUpload: Boolean = false,
+    val error: String? = null
+)
+
+@Serializable
+data class CacheDeleteResponse(
+    val ok: Boolean,
+    val jobId: String,
+    val deletedFiles: Int = 0,
+    val freedBytes: Long = 0L
 )
 
 @Serializable
@@ -56,8 +85,11 @@ data class JobStatus(
     val etaSec: Double = 0.0,
     val captureBackend: String? = null,
     val outputPath: String? = null,
+    val contentUri: String? = null,
     val downloadUrl: String? = null,
     val bytesWritten: Long = 0L,
+    val publishedToGallery: Boolean = false,
+    val hasAudio: Boolean = false,
     val error: String? = null
 )
 

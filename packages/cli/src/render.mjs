@@ -429,13 +429,17 @@ export async function executeGpuRender(client, opts) {
       : Promise.resolve({ audioFile: null, mode: "none" });
 
     // 4. Submit GPU render job to Android APK
-    const safeCompSlug = compositionId.replace(/[^a-zA-Z0-9._-]+/g, "_");
-    const outputFilename = `${safeCompSlug}_${crypto.randomBytes(3).toString("hex")}.mp4`;
+    // When audio muxing is enabled (--audio auto|<file>), tell APK NOT to publish the raw mute MP4
+    // to MediaStore/Gallery; CLI will publish ONLY the finalized muxed MP4 and delete APK raw cache.
+    const publishRawToGallery = audioMode === "none";
+    const desiredFinalName = path.basename(outputFile).endsWith(".mp4")
+      ? path.basename(outputFile)
+      : `${compositionId.replace(/[^a-zA-Z0-9._-]+/g, "_")}_${crypto.randomBytes(3).toString("hex")}.mp4`;
 
     log(
       `Submitting GPU render: ${compositionId} (${width}x${height} @ ${fps}fps, ${totalFrames} frames, ${codec.toUpperCase()} ${(
         bitrate / 1_000_000
-      ).toFixed(1)} Mbps)`
+      ).toFixed(1)} Mbps, publishRawToGallery=${publishRawToGallery})`
     );
 
     const accepted = await client.startRender({
@@ -448,7 +452,8 @@ export async function executeGpuRender(client, opts) {
       codec,
       bitrate,
       captureMode,
-      outputFilename,
+      outputFilename: desiredFinalName,
+      publishToGallery: publishRawToGallery,
       inputProps,
     });
 
@@ -488,7 +493,7 @@ export async function executeGpuRender(client, opts) {
       const candidatePaths = [
         finalStatus.outputPath,
         accepted.outputPath,
-        path.join(ANDROID_RENDER_OUTPUT_DIR, outputFilename),
+        path.join(ANDROID_RENDER_OUTPUT_DIR, desiredFinalName),
       ].filter(Boolean);
 
       const fallbackSrc = candidatePaths.find((p) => fs.existsSync(p));
@@ -544,14 +549,86 @@ export async function executeGpuRender(client, opts) {
     }
 
     const muxMs = Date.now() - muxStart;
+
+    // 8. Publish ONLY the final muxed MP4 into Android Gallery / APK History (no raw mute duplicates!)
+    //    and purge the APK's temporary raw video-only cache file.
+    let publishedInfo = null;
+    if (!publishRawToGallery) {
+      const normalizedOut = outputFile.startsWith("/sdcard/")
+        ? `/storage/emulated/0/${outputFile.slice("/sdcard/".length)}`
+        : outputFile;
+      const isSharedStorage = normalizedOut.startsWith("/storage/emulated/0/");
+      const isInRemotionRendersDir =
+        path.resolve(path.dirname(normalizedOut)) === path.resolve(ANDROID_RENDER_OUTPUT_DIR);
+
+      try {
+        if (isSharedStorage) {
+          const scanRes = await client.publishFinalFromPath(activeJobId, {
+            filePath: normalizedOut,
+            filename: desiredFinalName,
+            hasAudio: Boolean(audioResult.audioFile),
+          });
+          if (scanRes?.ok && scanRes.publishedToGallery) {
+            publishedInfo = scanRes;
+            log(`Indexed final MP4 in Android Gallery -> ${scanRes.outputPath}`);
+          } else if (scanRes?.fallbackToUpload) {
+            if (isInRemotionRendersDir) {
+              // Move unscanned file out first so MediaStore writes the exact single file without "(1).mp4" duplicate
+              const stagedUpload = path.join(tempDir, "final_upload.mp4");
+              fs.renameSync(outputFile, stagedUpload);
+              try {
+                publishedInfo = await client.publishFinalBinaryUpload(activeJobId, stagedUpload, {
+                  filename: desiredFinalName,
+                  hasAudio: Boolean(audioResult.audioFile),
+                });
+                log(`Published final MP4 via MediaStore -> ${publishedInfo.outputPath}`);
+              } catch (uploadErr) {
+                if (!fs.existsSync(outputFile) && fs.existsSync(stagedUpload)) {
+                  fs.renameSync(stagedUpload, outputFile);
+                }
+                throw uploadErr;
+              }
+            } else {
+              publishedInfo = await client.publishFinalBinaryUpload(activeJobId, outputFile, {
+                filename: desiredFinalName,
+                hasAudio: Boolean(audioResult.audioFile),
+              });
+              log(`Published final MP4 to Gallery -> ${publishedInfo.outputPath}`);
+            }
+          }
+        } else {
+          // Output is inside Termux private storage; stream final muxed MP4 to APK MediaStore
+          publishedInfo = await client.publishFinalBinaryUpload(activeJobId, outputFile, {
+            filename: desiredFinalName,
+            hasAudio: Boolean(audioResult.audioFile),
+          });
+          log(`Published final MP4 to Gallery -> ${publishedInfo.outputPath}`);
+        }
+      } catch (pubErr) {
+        log(`WARN: Gallery publish skipped (${pubErr?.message || pubErr}); final file saved at ${outputFile}`);
+      }
+    }
+
+    // 9. Clean up APK internal raw video cache so storage isn't wasted
+    try {
+      await client.deleteJobCache(activeJobId);
+    } catch {
+      // Non-fatal on older APKs without DELETE /render/:jobId/cache
+    }
+
     const totalSec = Number(((Date.now() - startedAt) / 1000).toFixed(2));
-    const sizeBytes = fs.statSync(outputFile).size;
+    const sizeBytes = fs.existsSync(outputFile)
+      ? fs.statSync(outputFile).size
+      : Number(publishedInfo?.bytesWritten || 0);
 
     const summary = {
       ok: true,
       jobId: activeJobId,
       compositionId,
       outputFile,
+      galleryPath: publishedInfo?.outputPath || finalStatus.outputPath || null,
+      contentUri: publishedInfo?.contentUri || finalStatus.contentUri || null,
+      publishedToGallery: Boolean(publishedInfo?.publishedToGallery || publishRawToGallery),
       sizeBytes,
       width,
       height,

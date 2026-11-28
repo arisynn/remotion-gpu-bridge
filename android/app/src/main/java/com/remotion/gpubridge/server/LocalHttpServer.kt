@@ -7,6 +7,7 @@ import com.remotion.gpubridge.device.HardwareProbe
 import com.remotion.gpubridge.model.BridgeJson
 import com.remotion.gpubridge.model.JobStatus
 import com.remotion.gpubridge.model.PreviewRequest
+import com.remotion.gpubridge.model.PublishRequest
 import com.remotion.gpubridge.model.RenderRequest
 import com.remotion.gpubridge.service.JobManager
 import com.remotion.gpubridge.service.RenderBusyException
@@ -20,7 +21,9 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
+import java.io.File
 import java.io.FileInputStream
+import java.io.FileOutputStream
 import java.io.IOException
 import java.io.PipedInputStream
 import java.io.PipedOutputStream
@@ -198,16 +201,18 @@ class LocalHttpServer(
             return serveArtifact(jobId)
         }
 
-        // /jobs/{id}, /jobs/{id}/cancel, /jobs/{id}/output.mp4
-        if (uri.startsWith("/jobs/")) {
-            val rest = uri.removePrefix("/jobs/")
+        // /jobs/{id}, /jobs/{id}/cancel, /jobs/{id}/output.mp4, /jobs/{id}/publish, /jobs/{id}/cache
+        // /render/{id}/output, /render/{id}/publish, /render/{id}/cache
+        if (uri.startsWith("/jobs/") || uri.startsWith("/render/")) {
+            val isRenderPrefix = uri.startsWith("/render/")
+            val rest = if (isRenderPrefix) uri.removePrefix("/render/") else uri.removePrefix("/jobs/")
             val parts = rest.split('/').filter { it.isNotEmpty() }
             if (parts.isEmpty()) {
                 return jsonError(Response.Status.NOT_FOUND, "Job ID missing")
             }
             val jobId = parts[0]
 
-            if (parts.size == 1 && method == Method.GET) {
+            if (!isRenderPrefix && parts.size == 1 && method == Method.GET) {
                 val status = JobManager.getJobStatus(jobId)
                     ?: return jsonError(Response.Status.NOT_FOUND, "Unknown jobId: $jobId")
                 return jsonOk(Response.Status.OK, BridgeJson.encodeToString(status))
@@ -224,12 +229,99 @@ class LocalHttpServer(
                 return jsonOk(Response.Status.OK, BridgeJson.encodeToString(status))
             }
 
-            if (parts.size == 2 && parts[1] == "output.mp4" && method == Method.GET) {
+            if (parts.size == 2 && (parts[1] == "output.mp4" || parts[1] == "output") && method == Method.GET) {
                 return serveArtifact(jobId)
+            }
+
+            if (parts.size == 2 && parts[1] == "publish" && method == Method.POST) {
+                return handlePublishFinal(session, jobId)
+            }
+
+            if (parts.size == 2 && parts[1] == "cache" && method == Method.DELETE) {
+                val deleted = JobManager.deleteJobCache(context, jobId)
+                return jsonOk(Response.Status.OK, BridgeJson.encodeToString(deleted))
             }
         }
 
         return jsonError(Response.Status.NOT_FOUND, "Route not found: $method $uri")
+    }
+
+    private fun handlePublishFinal(session: IHTTPSession, jobId: String): Response {
+        if (!JobManager.isValidJobId(jobId)) {
+            throw IllegalArgumentException("Invalid jobId: $jobId")
+        }
+        val contentType = session.headers["content-type"]?.lowercase().orEmpty()
+        val isJson = contentType.contains("application/json") || contentType.isBlank()
+
+        if (isJson) {
+            val body = readJsonBody(session)
+            val req = try {
+                BridgeJson.decodeFromString<PublishRequest>(body)
+            } catch (t: Throwable) {
+                throw IllegalArgumentException("Invalid PublishRequest JSON: ${t.message}")
+            }
+            val filePath = req.filePath?.trim().orEmpty()
+            if (filePath.isEmpty()) {
+                throw IllegalArgumentException("PublishRequest.filePath must not be blank for JSON publish")
+            }
+            val result = JobManager.publishFinalFromSharedPath(
+                context = context,
+                jobId = jobId,
+                filePath = filePath,
+                desiredFilename = req.filename,
+                hasAudio = req.hasAudio
+            )
+            return jsonOk(Response.Status.OK, BridgeJson.encodeToString(result))
+        }
+
+        // Binary video/mp4 or application/octet-stream upload: stream directly to disk in 64KB chunks
+        val contentLength = session.headers["content-length"]?.trim()?.toLongOrNull() ?: -1L
+        if (contentLength <= 0L) {
+            throw IllegalArgumentException("Missing or invalid Content-Length for binary MP4 publish")
+        }
+
+        val queryFilename = session.parameters["filename"]?.firstOrNull()?.trim()
+            ?.takeIf { it.isNotEmpty() }
+            ?: "remotion_gpu_${jobId}.mp4"
+        val hasAudioParam = session.parameters["hasAudio"]?.firstOrNull()?.trim()?.lowercase()
+        val hasAudio = hasAudioParam != "0" && hasAudioParam != "false"
+
+        val rendersDir = JobManager.getSafeRendersCacheDir(context)
+        val stagedFile = File(rendersDir, "${jobId}_upload_final.mp4")
+
+        try {
+            val input = session.inputStream
+            val buffer = ByteArray(64 * 1024)
+            var remaining = contentLength
+            FileOutputStream(stagedFile).use { out ->
+                while (remaining > 0L) {
+                    val toRead = minOf(buffer.size.toLong(), remaining).toInt()
+                    val read = input.read(buffer, 0, toRead)
+                    if (read == -1) break
+                    out.write(buffer, 0, read)
+                    remaining -= read
+                }
+                out.flush()
+            }
+            if (!stagedFile.exists() || stagedFile.length() == 0L) {
+                throw IllegalArgumentException("Uploaded MP4 payload was empty")
+            }
+
+            val result = JobManager.publishFinalFromUploadedFile(
+                context = context,
+                jobId = jobId,
+                uploadedFile = stagedFile,
+                desiredFilename = queryFilename,
+                hasAudio = hasAudio
+            )
+            return jsonOk(Response.Status.OK, BridgeJson.encodeToString(result))
+        } finally {
+            try {
+                if (stagedFile.exists()) stagedFile.delete()
+            } catch (_: Throwable) {
+                // Ignore cleanup error
+            }
+        }
     }
 
     private fun validateRenderRequest(req: RenderRequest) {
@@ -374,7 +466,7 @@ class LocalHttpServer(
             response.addHeader("Access-Control-Allow-Origin", origin!!.trim())
             response.addHeader("Vary", "Origin")
         }
-        response.addHeader("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
+        response.addHeader("Access-Control-Allow-Methods", "GET, POST, DELETE, OPTIONS")
         response.addHeader("Access-Control-Allow-Headers", "Content-Type, X-Bridge-Token")
         return response
     }
@@ -430,7 +522,7 @@ class LocalHttpServer(
         private const val TAG = "LocalHttpServer"
         private const val LOOPBACK_HOST = "127.0.0.1"
         private const val MIME_JSON = "application/json; charset=utf-8"
-        private const val VERSION = "1.0.2"
+        private const val VERSION = "1.0.3"
         private const val PROTOCOL_VERSION = "1.0"
         private val LOOPBACK_ORIGIN_REGEX = Regex("^http://(127\\.0\\.0\\.1|localhost)(:\\d{1,5})?$")
 

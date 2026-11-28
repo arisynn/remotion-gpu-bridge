@@ -180,6 +180,81 @@ export class RemotionGpuClient {
   }
 
   /**
+   * Ask the Android APK to index an already-written final MP4 on shared storage
+   * (`/storage/emulated/0/...`) via MediaScanner without duplicating the file.
+   * @param {string} jobId
+   * @param {{ filePath: string, filename?: string, hasAudio?: boolean }} payload
+   */
+  async publishFinalFromPath(jobId, payload) {
+    return this._request("POST", ENDPOINTS.renderPublish(jobId), payload, 15000);
+  }
+
+  /**
+   * Stream-upload a finalized (muxed) MP4 binary to the Android APK so the APK publishes it
+   * into `Download/Remotion_Renders/` via MediaStore and updates Gallery + APK UI history.
+   * @param {string} jobId
+   * @param {string} localFilePath
+   * @param {{ filename?: string, hasAudio?: boolean }} [opts]
+   */
+  async publishFinalBinaryUpload(jobId, localFilePath, opts = {}) {
+    const stat = fs.statSync(localFilePath);
+    if (stat.size === 0) {
+      throw new Error(`Cannot publish empty MP4 file: ${localFilePath}`);
+    }
+    const filename = opts.filename || path.basename(localFilePath);
+    const hasAudio = opts.hasAudio !== undefined ? Boolean(opts.hasAudio) : true;
+    const qs = new URLSearchParams({
+      filename,
+      hasAudio: hasAudio ? "1" : "0",
+    }).toString();
+
+    const url = `${this.baseUrl}${ENDPOINTS.renderPublish(jobId)}?${qs}`;
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 120000);
+    try {
+      const stream = Readable.toWeb(fs.createReadStream(localFilePath));
+      const res = await fetch(url, {
+        method: "POST",
+        headers: this._headers({
+          "Content-Type": "video/mp4",
+          "Content-Length": String(stat.size),
+        }),
+        body: stream,
+        duplex: "half",
+        signal: controller.signal,
+      });
+
+      const text = await res.text();
+      let parsed = null;
+      if (text) {
+        try {
+          parsed = JSON.parse(text);
+        } catch {
+          parsed = { raw: text };
+        }
+      }
+      if (!res.ok) {
+        throw new BridgeHttpError(
+          parsed?.error || `Binary publish failed: HTTP ${res.status}`,
+          res.status,
+          parsed
+        );
+      }
+      return parsed ?? { ok: true };
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  /**
+   * Delete raw video-only staged cache file(s) for `jobId` on the Android APK.
+   * @param {string} jobId
+   */
+  async deleteJobCache(jobId) {
+    return this._request("DELETE", ENDPOINTS.renderCache(jobId), undefined, 10000);
+  }
+
+  /**
    * Subscribe to Server-Sent Events at GET /events.
    * Calls onEvent({ event, data, raw }) for each message until aborted or closed.
    * @param {{ signal?: AbortSignal, onEvent: (ev: { event: string, data: any, raw: string }) => void }} opts
@@ -368,7 +443,10 @@ export function normalizeJobStatus(raw) {
     elapsedMs,
     etaSec: job.etaSec ?? job.etaSeconds ?? null,
     outputPath: job.outputPath ?? null,
+    contentUri: job.contentUri ?? null,
     downloadUrl: job.downloadUrl ?? null,
+    publishedToGallery: Boolean(job.publishedToGallery),
+    hasAudio: Boolean(job.hasAudio),
     error: job.error ?? null,
   };
 }

@@ -9,12 +9,14 @@ Configurable via `REMOTION_GPU_HOST`, `REMOTION_GPU_PORT`, and optional `REMOTIO
 | `/health` | `GET` | Service version, `protocolVersion` (`"1.0"`), current `state`, `uptimeSec`, `authRequired`, credits (`developer: "Karisyono"`, `instagram: "@kryn.yon"`) |
 | `/device` | `GET` | Manufacturer, model, `androidApi`, `abi`, `gpuRenderer`, `gpuVendor`, `webviewVersion`, hardware/software `encoders[]`, `outputDir`, `freeBytes` |
 | `/preview` | `POST` | JSON `{ url, title, fullscreen, bringToFront }` → loads URL in Tab 1 (`Preview`) |
-| `/render` | `POST` | JSON `{ url, compositionId, width, height, fps, startFrame, totalFrames, codec, bitrate, captureMode, deviceScaleFactor, timeoutPerFrameMs, outputFilename, inputProps }` → `202 Accepted` `{ jobId, downloadUrl, outputPath, status }` |
-| `/status` | `GET` | Current active or last `JobStatus` (`state`, `frame`, `totalFrames`, `pct`, `fpsRate`, `avgFrameMs`, `elapsedSec`, `etaSec`, `captureBackend`, `outputPath`, `downloadUrl`, `error`) |
+| `/render` | `POST` | JSON `{ url, compositionId, width, height, fps, startFrame, totalFrames, codec, bitrate, captureMode, deviceScaleFactor, timeoutPerFrameMs, outputFilename, publishToGallery, inputProps }` → `202 Accepted` `{ jobId, downloadUrl, outputPath, status }`. Pass `publishToGallery: false` when muxing audio in CLI so raw mute video stays in APK cache only. |
+| `/status` | `GET` | Current active or last `JobStatus` (`state`, `frame`, `totalFrames`, `pct`, `fpsRate`, `avgFrameMs`, `elapsedSec`, `etaSec`, `captureBackend`, `outputPath`, `contentUri`, `downloadUrl`, `publishedToGallery`, `hasAudio`, `error`) |
 | `/jobs/:jobId` | `GET` | Query status of a specific `jobId` |
-| `/events` | `GET` | Server-Sent Events (`text/event-stream`): `status.snapshot`, `job.started`, `job.progress`, `job.completed`, `job.failed`, `job.cancelled`, `preview.updated`, `heartbeat` |
+| `/events` | `GET` | Server-Sent Events (`text/event-stream`): `status.snapshot`, `job.started`, `job.progress`, `job.completed`, `job.published`, `job.failed`, `job.cancelled`, `preview.updated`, `heartbeat` |
 | `/cancel` | `POST` | Cancels the currently active render job (`POST /jobs/:jobId/cancel` also supported) |
-| `/artifacts/:jobId` | `GET` | Streams the hardware-encoded MP4 directly over HTTP (works inside sandboxed `proot` without `/sdcard` access) |
+| `/artifacts/:jobId` | `GET` | Streams the hardware-encoded MP4 directly over HTTP (aliases: `GET /render/:jobId/output`, `GET /jobs/:jobId/output.mp4`) |
+| `/render/:jobId/publish` | `POST` | Publishes ONLY the finalized (video+audio) MP4 into Android Gallery/MediaStore & APK History. Accepts JSON `{ filePath, filename, hasAudio }` (zero-copy `MediaScannerConnection` for `/storage/emulated/0/...`) OR raw binary `Content-Type: video/mp4` stream upload (`?filename=...&hasAudio=1`). Alias: `POST /jobs/:jobId/publish`. |
+| `/render/:jobId/cache` | `DELETE` | Deletes the temporary raw video-only MP4 from APK `cacheDir/renders/<jobId>.mp4` after final mux & publish. Alias: `DELETE /jobs/:jobId/cache`. |
 
 ## 2. Android Deep Links (`remotiongpu://`)
 

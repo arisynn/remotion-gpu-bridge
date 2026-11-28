@@ -166,12 +166,14 @@ All endpoints bind strictly to `127.0.0.1:9797` (configurable via `REMOTION_GPU_
 | `GET /health` | Liveness check, `protocolVersion` (`"1.0"`), current bridge state (`idle \| preparing \| rendering \| ...`), and auth requirement. |
 | `GET /device` | Device model, Android API level, GPU renderer (`Adreno` / `Mali`), WebView version, hardware H.264/HEVC encoders, and free storage. |
 | `POST /preview` | Body: `{ "url": "http://127.0.0.1:3000", "title": "Preview", "fullscreen": true }` — opens live preview inside the APK. |
-| `POST /render` | Body: `{ "url", "compositionId", "width", "height", "fps", "totalFrames", "codec", "bitrate", "captureMode", "outputFilename", "inputProps" }` → returns `202 Accepted` with `{ "jobId", "outputPath", "downloadUrl" }`. |
-| `GET /status` | Returns current bridge state and active/last `JobStatus` (`state`, `frame`, `totalFrames`, `pct`, `fpsRate`, `avgFrameMs`, `etaSec`, `outputPath`, `downloadUrl`, `error`). |
+| `POST /render` | Body: `{ "url", "compositionId", "width", "height", "fps", "totalFrames", "codec", "bitrate", "captureMode", "outputFilename", "publishToGallery", "inputProps" }` → returns `202 Accepted` with `{ "jobId", "outputPath", "downloadUrl" }`. Pass `publishToGallery: false` when muxing audio in CLI to avoid duplicate raw mute files. |
+| `GET /status` | Returns current bridge state and active/last `JobStatus` (`state`, `frame`, `totalFrames`, `pct`, `fpsRate`, `avgFrameMs`, `etaSec`, `outputPath`, `contentUri`, `downloadUrl`, `publishedToGallery`, `hasAudio`, `error`). |
 | `GET /jobs/:jobId` | Returns `JobStatus` for a specific job ID. |
-| `GET /events` | Server-Sent Events (`text/event-stream`) real-time updates: `job.started`, `job.progress`, `job.completed`, `job.failed`, `job.cancelled`. |
+| `GET /events` | Server-Sent Events (`text/event-stream`) real-time updates: `job.started`, `job.progress`, `job.completed`, `job.published`, `job.failed`, `job.cancelled`. |
 | `POST /cancel` | Cancels the currently running render job (`POST /jobs/:jobId/cancel` also supported). |
-| `GET /artifacts/:jobId` | Streams the finished hardware-encoded MP4 directly over localhost HTTP (works seamlessly inside sandboxed `proot` environments without `/sdcard` mounts). |
+| `GET /artifacts/:jobId` | Streams the raw hardware-encoded MP4 directly over localhost HTTP (aliases: `GET /render/:jobId/output`, `GET /jobs/:jobId/output.mp4`). |
+| `POST /render/:jobId/publish` | Indexes an already-muxed shared-storage MP4 (`application/json`) or accepts a streamed binary `video/mp4` upload to publish ONLY the final audio+video MP4 to Android Gallery & APK History (`POST /jobs/:jobId/publish` alias). |
+| `DELETE /render/:jobId/cache` | Deletes the temporary raw video-only MP4 from APK internal cache after final mux & publish (`DELETE /jobs/:jobId/cache` alias). |
 
 ### Android Deep Links
 - `remotiongpu://wake?background=1` — Wakes the Foreground Service silently in the background.

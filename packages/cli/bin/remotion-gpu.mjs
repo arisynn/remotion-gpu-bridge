@@ -9,7 +9,7 @@ import { RemotionGpuClient, normalizeJobStatus, sleep } from "../src/client.mjs"
 import { executeGpuRender } from "../src/render.mjs";
 import { runDoctorCheck, startMcpServer } from "../src/mcp.mjs";
 
-const VERSION = "1.0.2";
+const VERSION = "1.0.3";
 
 function printHelp() {
   console.log(`remotion-gpu v${VERSION} — Hardware Android GPU Render & Live Preview CLI for Remotion

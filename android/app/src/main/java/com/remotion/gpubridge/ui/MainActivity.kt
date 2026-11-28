@@ -48,6 +48,7 @@ import com.remotion.gpubridge.model.DeviceInfoResponse
 import com.remotion.gpubridge.model.JobStatus
 import com.remotion.gpubridge.service.JobManager
 import com.remotion.gpubridge.service.RenderBridgeService
+import com.remotion.gpubridge.service.RenderHistoryItem
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -87,9 +88,13 @@ class MainActivity : AppCompatActivity() {
     private lateinit var monitorAvgMsValue: TextView
     private lateinit var monitorEtaValue: TextView
     private lateinit var monitorOutputText: TextView
+    private lateinit var monitorPlayBtn: MaterialButton
     private lateinit var monitorCancelBtn: MaterialButton
+    private lateinit var monitorHistoryLabel: TextView
+    private lateinit var monitorHistoryContainer: LinearLayout
     private lateinit var monitorLogScroll: ScrollView
     private lateinit var monitorLogText: TextView
+    private var latestPlayableContentUri: String? = null
 
     // Tab 2: Bridge & Developer Credits
     private lateinit var bridgeStatusPill: TextView
@@ -505,17 +510,47 @@ class MainActivity : AppCompatActivity() {
         }
         heroBody.addView(monitorOutputText)
 
-        monitorCancelBtn = MaterialButton(this).apply {
-            text = "Cancel Active Render"
+        val actionRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+
+        monitorPlayBtn = MaterialButton(this).apply {
+            text = "Play Final Video"
             isAllCaps = false
             isEnabled = false
+            alpha = 0.4f
+            setTextColor(COLOR_BG)
+            backgroundTintList = ColorStateList.valueOf(COLOR_ONLINE)
+            cornerRadius = dp(10)
+            setOnClickListener {
+                latestPlayableContentUri?.let { openVideoContentUri(it) }
+            }
+        }
+
+        monitorCancelBtn = MaterialButton(this).apply {
+            text = "Cancel"
+            isAllCaps = false
+            isEnabled = false
+            alpha = 0.4f
             setTextColor(COLOR_BG)
             backgroundTintList = ColorStateList.valueOf(COLOR_DANGER)
             cornerRadius = dp(10)
             setOnClickListener { JobManager.cancelActiveJob() }
         }
-        heroBody.addView(
+
+        actionRow.addView(
+            monitorPlayBtn,
+            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.4f).apply {
+                marginEnd = dp(8)
+            }
+        )
+        actionRow.addView(
             monitorCancelBtn,
+            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        )
+        heroBody.addView(
+            actionRow,
             LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT
@@ -530,7 +565,32 @@ class MainActivity : AppCompatActivity() {
                 ViewGroup.LayoutParams.WRAP_CONTENT
             ).apply {
                 topMargin = dp(10)
-                bottomMargin = dp(12)
+                bottomMargin = dp(10)
+            }
+        )
+
+        monitorHistoryLabel = TextView(this).apply {
+            text = "FINAL RENDER HISTORY (GALLERY)"
+            setTextColor(COLOR_TEXT_MUTED)
+            textSize = 11f
+            letterSpacing = 0.12f
+            typeface = Typeface.DEFAULT_BOLD
+            visibility = View.GONE
+        }
+        root.addView(monitorHistoryLabel)
+
+        monitorHistoryContainer = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            visibility = View.GONE
+        }
+        root.addView(
+            monitorHistoryContainer,
+            LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            ).apply {
+                topMargin = dp(4)
+                bottomMargin = dp(10)
             }
         )
 
@@ -791,6 +851,12 @@ class MainActivity : AppCompatActivity() {
         }
 
         uiScope.launch {
+            JobManager.historyFlow.collect { items ->
+                renderHistoryList(items)
+            }
+        }
+
+        uiScope.launch {
             JobManager.logsFlow.collect { lines ->
                 if (lines.isEmpty()) {
                     monitorLogText.text = "Bridge ready. Waiting for Termux CLI commands..."
@@ -887,14 +953,99 @@ class MainActivity : AppCompatActivity() {
 
         monitorOutputText.text = when {
             !status.error.isNullOrBlank() -> "Error: ${status.error}"
+            status.state == "completed" && status.publishedToGallery && !status.outputPath.isNullOrBlank() -> {
+                val mediaLabel = if (status.hasAudio) "Final (Video + Audio)" else "Final Output"
+                "$mediaLabel: ${status.outputPath}"
+            }
+            status.state == "completed" && !status.publishedToGallery -> {
+                "Raw GPU video staged in cache — waiting for audio mux & publish..."
+            }
             !status.outputPath.isNullOrBlank() -> "Output: ${status.outputPath}"
             status.jobId != null -> "Job ${status.jobId} · ${status.compositionId ?: "Main"}"
             else -> "Ready for render jobs on http://127.0.0.1:${JobManager.activePortFlow.value}"
         }
 
+        val playableUri = if (status.state == "completed" && status.publishedToGallery) {
+            status.contentUri?.takeIf { it.isNotBlank() }
+        } else {
+            null
+        }
+        latestPlayableContentUri = playableUri
+        val canPlay = playableUri != null
+        monitorPlayBtn.isEnabled = canPlay
+        monitorPlayBtn.alpha = if (canPlay) 1f else 0.4f
+        monitorPlayBtn.text = if (status.hasAudio && canPlay) "Play Final (Audio)" else "Play Final Video"
+
         val active = status.state == "preparing" || status.state == "rendering" || status.state == "finalizing"
         monitorCancelBtn.isEnabled = active
         monitorCancelBtn.alpha = if (active) 1f else 0.4f
+    }
+
+    private fun renderHistoryList(items: List<RenderHistoryItem>) {
+        if (!::monitorHistoryContainer.isInitialized) return
+        monitorHistoryContainer.removeAllViews()
+        if (items.isEmpty()) {
+            monitorHistoryLabel.visibility = View.GONE
+            monitorHistoryContainer.visibility = View.GONE
+            return
+        }
+        monitorHistoryLabel.visibility = View.VISIBLE
+        monitorHistoryContainer.visibility = View.VISIBLE
+
+        items.take(3).forEach { item ->
+            val row = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                background = roundedDrawable(COLOR_SURFACE, dp(10), COLOR_BORDER, dp(1))
+                setPadding(dp(10), dp(7), dp(10), dp(7))
+            }
+            val sizeMb = item.bytesWritten / (1024.0 * 1024.0)
+            val audioBadge = if (item.hasAudio) "AUDIO" else "VIDEO"
+            val label = TextView(this).apply {
+                text = String.format(
+                    Locale.US,
+                    "[%s] %s (%.1f MB)",
+                    audioBadge,
+                    item.outputPath.substringAfterLast('/'),
+                    sizeMb
+                )
+                setTextColor(COLOR_TEXT_PRIMARY)
+                textSize = 12f
+                maxLines = 1
+            }
+            row.addView(label, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+
+            if (!item.contentUri.isNullOrBlank()) {
+                val playChip = makeCompactButton("Play", primary = true) {
+                    openVideoContentUri(item.contentUri)
+                }
+                row.addView(
+                    playChip,
+                    LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(28)).apply {
+                        marginStart = dp(8)
+                    }
+                )
+            }
+            monitorHistoryContainer.addView(
+                row,
+                LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT
+                ).apply { bottomMargin = dp(5) }
+            )
+        }
+    }
+
+    private fun openVideoContentUri(uriString: String) {
+        try {
+            val intent = Intent(Intent.ACTION_VIEW).apply {
+                setDataAndType(Uri.parse(uriString), "video/mp4")
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+            startActivity(intent)
+        } catch (t: Throwable) {
+            JobManager.appendLog("Unable to open video player for $uriString: ${t.message}")
+        }
     }
 
     private fun loadHardwareProbeInfo() {

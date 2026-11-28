@@ -130,7 +130,8 @@ When connected to the built-in Stdio JSON-RPC 2.0 MCP server (`remotion-gpu mcp`
 
 ## Operational Guardrails
 
-- **Never run `termux-media-scan`** on Termux (can hang indefinitely when Termux:API is not foregrounded). The Android APK already publishes completed renders via Scoped Storage `MediaStore` to `Download/Remotion_Renders/`.
+- **Zero duplicate mute files (`v1.0.3+`):** Whenever `--audio auto` or `--audio <file>` is active, `remotion-gpu render` sends `publishToGallery: false` so the APK keeps the raw video-only file strictly in internal cache, muxes the final MP4 with audio via FFmpeg, publishes **only** the final audio+video MP4 via `POST /render/:jobId/publish` to Android Gallery & APK History, and deletes the raw cache via `DELETE /render/:jobId/cache`.
+- **Never run `termux-media-scan`** on Termux (can hang indefinitely when Termux:API is not foregrounded). The Android APK already indexes the final published render via `MediaStore` / `MediaScannerConnection` in `Download/Remotion_Renders/`.
 - **Strict loopback only:** All traffic stays on `127.0.0.1` (`9797` for APK HTTP/SSE, `3001` for local Remotion bridge). Never expose these ports on `0.0.0.0`.
 - **Prefer Codec2 hardware encoders:** APK `v1.0.1+` automatically prioritizes general-purpose hardware Codec2 (`c2.qti.avc.encoder`, `c2.mtk.*`, `c2.exynos.*`) over legacy `OMX.` and specialized `.cq`/`.hdr` encoders.
 

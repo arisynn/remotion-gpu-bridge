@@ -24,6 +24,7 @@ export type SseEventName =
   | "job.started"
   | "job.progress"
   | "job.completed"
+  | "job.published"
   | "job.failed"
   | "job.cancelled";
 
@@ -43,6 +44,11 @@ export declare const ENDPOINTS: Readonly<{
   cancel: "/cancel";
   job: (jobId: string) => string;
   jobCancel: (jobId: string) => string;
+  jobPublish: (jobId: string) => string;
+  jobCache: (jobId: string) => string;
+  renderOutput: (jobId: string) => string;
+  renderPublish: (jobId: string) => string;
+  renderCache: (jobId: string) => string;
   artifact: (jobId: string) => string;
 }>;
 
@@ -129,6 +135,7 @@ export interface RenderRequest {
   bitrate?: number;
   captureMode?: CaptureMode;
   outputFilename?: string;
+  publishToGallery?: boolean;
   inputProps?: Record<string, unknown>;
   timeoutPerFrameMs?: number;
 }
@@ -158,7 +165,10 @@ export interface JobStatus {
   elapsedMs?: number;
   etaSec?: number;
   outputPath?: string | null;
+  contentUri?: string | null;
   downloadUrl?: string | null;
+  publishedToGallery?: boolean;
+  hasAudio?: boolean;
   error?: string | null;
 }
 

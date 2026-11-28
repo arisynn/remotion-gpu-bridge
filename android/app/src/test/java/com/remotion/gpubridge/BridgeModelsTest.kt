@@ -2,8 +2,11 @@ package com.remotion.gpubridge
 
 import com.remotion.gpubridge.encode.HardwareVideoEncoder
 import com.remotion.gpubridge.model.BridgeJson
+import com.remotion.gpubridge.model.CacheDeleteResponse
 import com.remotion.gpubridge.model.JobStatus
 import com.remotion.gpubridge.model.PreviewRequest
+import com.remotion.gpubridge.model.PublishRequest
+import com.remotion.gpubridge.model.PublishResponse
 import com.remotion.gpubridge.model.RenderRequest
 import com.remotion.gpubridge.server.LocalHttpServer
 import com.remotion.gpubridge.service.JobManager
@@ -180,5 +183,54 @@ class BridgeModelsTest {
         assertFalse(LocalHttpServer.isLoopbackOrigin("https://evil.com"))
         assertFalse(LocalHttpServer.isLoopbackOrigin(""))
         assertFalse(LocalHttpServer.isLoopbackOrigin(null))
+    }
+
+    @Test
+    fun renderRequest_publishToGallery_defaultsTrueAndHonorsFalse() {
+        val defaultReq = BridgeJson.decodeFromString<RenderRequest>(
+            """{"url":"http://127.0.0.1:3001/render-bridge"}"""
+        )
+        assertTrue(defaultReq.publishToGallery)
+
+        val audioStagedReq = BridgeJson.decodeFromString<RenderRequest>(
+            """{"url":"http://127.0.0.1:3001/render-bridge","publishToGallery":false}"""
+        )
+        assertFalse(audioStagedReq.publishToGallery)
+    }
+
+    @Test
+    fun publishAndCacheModels_roundTripAndNormalizeSharedPaths() {
+        val pubReq = BridgeJson.decodeFromString<PublishRequest>(
+            """{"filePath":"/storage/emulated/0/Download/Remotion_Renders/final.mp4","filename":"final.mp4","hasAudio":true}"""
+        )
+        assertEquals("/storage/emulated/0/Download/Remotion_Renders/final.mp4", pubReq.filePath)
+        assertTrue(pubReq.hasAudio)
+
+        val pubResp = PublishResponse(
+            ok = true,
+            jobId = "job_42",
+            publishedToGallery = true,
+            outputPath = "Download/Remotion_Renders/final.mp4",
+            contentUri = "content://media/external/video/media/99",
+            bytesWritten = 28_700_000L,
+            hasAudio = true
+        )
+        val decodedPub = BridgeJson.decodeFromString<PublishResponse>(BridgeJson.encodeToString(pubResp))
+        assertEquals(pubResp, decodedPub)
+
+        val delResp = CacheDeleteResponse(ok = true, jobId = "job_42", deletedFiles = 1, freedBytes = 28_270_000L)
+        val decodedDel = BridgeJson.decodeFromString<CacheDeleteResponse>(BridgeJson.encodeToString(delResp))
+        assertEquals(delResp, decodedDel)
+
+        assertEquals(
+            "/storage/emulated/0/Download/Remotion_Renders/test.mp4",
+            RenderOutputPublisher.normalizeSharedStoragePath("/sdcard/Download/Remotion_Renders/test.mp4")
+        )
+        assertNull(RenderOutputPublisher.normalizeSharedStoragePath("/data/data/com.termux/files/home/test.mp4"))
+        assertNull(RenderOutputPublisher.normalizeSharedStoragePath("/storage/emulated/0/../etc/passwd"))
+        assertEquals(
+            "Download/Remotion_Renders/test.mp4",
+            RenderOutputPublisher.toFriendlyDisplayPath("/storage/emulated/0/Download/Remotion_Renders/test.mp4")
+        )
     }
 }
