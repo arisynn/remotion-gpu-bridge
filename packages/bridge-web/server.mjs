@@ -758,6 +758,45 @@ function buildPreviewPlayerHtml({
         }
       }
 
+      // Pre-decode all static images into WebView GPU/memory cache before playback
+      // so shot switches and 3x3 mirror-tile mounts never flash black waiting for img.decode()!
+      const preloadedImageRefs = [];
+      async function preloadStaticImages() {
+        const list = Array.isArray(window.remotion_staticFiles) ? window.remotion_staticFiles : [];
+        const imgExts = /\.(png|jpe?g|webp|gif|avif|svg)(\?|$)/i;
+        const imgFiles = list.filter((f) => f && typeof f.src === "string" && imgExts.test(f.src));
+        if (imgFiles.length === 0) return;
+
+        let done = 0;
+        frameLabel.textContent = "Preloading 0/" + imgFiles.length + " assets...";
+        const tasks = imgFiles.map(async (f) => {
+          try {
+            const img = new Image();
+            img.decoding = "sync";
+            img.src = f.src;
+            preloadedImageRefs.push(img);
+            if (!img.complete) {
+              await new Promise((resolve) => {
+                img.onload = resolve;
+                img.onerror = resolve;
+              });
+            }
+            if (typeof img.decode === "function") {
+              await img.decode().catch(() => {});
+            }
+          } catch {
+            // Ignore broken asset
+          } finally {
+            done += 1;
+            frameLabel.textContent = "Preloading " + done + "/" + imgFiles.length + " assets...";
+          }
+        });
+        await Promise.race([
+          Promise.all(tasks),
+          new Promise((r) => setTimeout(r, 8000)),
+        ]);
+      }
+
       function fitStage() {
         const availW = Math.max(100, wrap.clientWidth - 12);
         const availH = Math.max(100, wrap.clientHeight - 12);
@@ -766,7 +805,7 @@ function buildPreviewPlayerHtml({
         scaler.style.height = compH + "px";
         vc.style.width = compW + "px";
         vc.style.height = compH + "px";
-        scaler.style.transform = "translate(-50%, -50%) scale(" + scale.toFixed(4) + ")";
+        scaler.style.transform = "translate3d(-50%, -50%, 0) scale(" + scale.toFixed(4) + ")";
       }
       window.addEventListener("resize", fitStage);
 
@@ -819,9 +858,6 @@ function buildPreviewPlayerHtml({
         currentFrame = Math.max(0, Math.min(totalFrames - 1, Math.floor(frame)));
         const looped = currentFrame < prev && prev > totalFrames - 15;
         const compId = st.compositionId || window.remotion_compositionId;
-        if (typeof window.remotion_setMediaEnabled === "function") {
-          window.remotion_setMediaEnabled(true, true);
-        }
         if (typeof window.remotion_setFrame === "function") {
           window.remotion_setFrame(currentFrame, compId, 0);
         }
@@ -872,6 +908,12 @@ function buildPreviewPlayerHtml({
       wrap.addEventListener("click", () => {
         if (playing) syncAudioFromRemotion(currentFrame, false);
       });
+
+      // Set media enabled once at boot (calling it every frame spams delayRender handles!)
+      if (typeof window.remotion_setMediaEnabled === "function") {
+        window.remotion_setMediaEnabled(true, true);
+      }
+      await preloadStaticImages();
 
       seekImmediate(0, true);
       playing = true;
