@@ -1,10 +1,11 @@
 # Remotion GPU Bridge
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-22c55e.svg)](./LICENSE)
-[![Android API 26-35](https://img.shields.io/badge/Android-API%2026--35%20(Android%208--15)-3ddc84.svg?logo=android&logoColor=white)](./android)
+[![Android API 26-36](https://img.shields.io/badge/Android-API%2026--36%20(Android%208--16)-3ddc84.svg?logo=android&logoColor=white)](./android)
 [![Build APK](https://github.com/arisynn/remotion-gpu-bridge/actions/workflows/build-apk.yml/badge.svg)](https://github.com/arisynn/remotion-gpu-bridge/actions/workflows/build-apk.yml)
 [![Node.js >= 20](https://img.shields.io/badge/Node.js-%3E%3D20-339933.svg?logo=node.js&logoColor=white)](./packages/cli)
 [![MCP Ready](https://img.shields.io/badge/MCP-Stdio%20JSON--RPC%202.0-8b5cf6.svg)](#ai-agent--mcp-integration)
+[![Agent Skill](https://img.shields.io/badge/Agent%20Skill-SKILL.md-f59e0b.svg)](./skills/remotion-gpu/SKILL.md)
 
 **Turn any unrooted Android phone's Adreno/Mali GPU + hardware `MediaCodec` H.264/HEVC encoder into a blazing-fast, deterministic 60fps Remotion render worker & live-preview companion — controlled directly from Termux, Linux `proot`, and AI coding agents.**
 
@@ -24,6 +25,9 @@ Running [Remotion](https://remotion.dev) inside **Termux + `proot-distro`** forc
 | **Color & Timing Fidelity** | BT.709 CFR | Exact CFR `eglPresentationTimeANDROID` + BT.709 Limited SDR |
 | **Native `delayRender()`** | Yes | **Yes** (`window.remotion_setFrame` native headless globals) |
 | **Live Preview on Phone** | Browser URL / awkward resize | **1-Command Clean 9:16 Live Preview Tab inside APK** |
+
+> **Verified Real-Device Benchmark (POCO F7 Pro · Android 16 · Qualcomm Adreno 750 · `c2.qti.avc.encoder`):**
+> `HelloMograph` (`720x1280 @ 60fps`, `120` frames, 3D `rotateY` card + spring animations + SVG `<Star />`) rendered in **`10.21s`** total (`~14.8 fps` GPU capture, `134ms` lossless FFmpeg mux, exact `60/1` CFR BT.709 `H.264 High`, `0` dropped frames).
 
 ---
 
@@ -198,8 +202,27 @@ All endpoints bind strictly to `127.0.0.1:9797` (configurable via `REMOTION_GPU_
 - `remotion_gpu_status` — Query active render job progress, FPS rate, and ETA
 - `remotion_gpu_cancel` — Abort an active render job cleanly
 
-### Drop-in Agent Skill
-Copy [`skills/remotion-gpu/SKILL.md`](./skills/remotion-gpu/SKILL.md) into your agent's skills directory (e.g. `~/.gemini/config/skills/remotion-gpu/SKILL.md` or `.claude/skills/remotion-gpu/SKILL.md`) to teach your AI agent the complete **doctor -> live preview -> GPU render -> ffprobe QA** workflow automatically.
+### Official AI Agent Skill (`SKILL.md`)
+
+Install the official [`skills/remotion-gpu/`](./skills/remotion-gpu/SKILL.md) skill for **Antigravity**, **Claude Code**, **Codex**, and **OpenClaw** so your coding agent automatically follows the **doctor → live preview → hardware GPU render → `ffprobe` + visual QA** workflow:
+
+```bash
+# Option 1: One-command installer (auto-detects Antigravity / Claude / Codex / OpenClaw + installs CLI)
+curl -fsSL https://raw.githubusercontent.com/arisynn/remotion-gpu-bridge/main/skills/remotion-gpu/scripts/install.sh | bash
+
+# Option 2: Install via open Agent Skills CLI (skills.sh)
+npx skills add arisynn/remotion-gpu-bridge
+
+# Option 3: Install for a specific agent from a local clone
+bash ~/remotion-gpu-bridge/skills/remotion-gpu/scripts/install.sh --antigravity
+bash ~/remotion-gpu-bridge/skills/remotion-gpu/scripts/install.sh --claude
+```
+
+Skill package contents:
+- [`skills/remotion-gpu/SKILL.md`](./skills/remotion-gpu/SKILL.md) — Core 4-step workflow, CLI flags, MCP tools, and guardrails
+- [`skills/remotion-gpu/references/protocol-and-api.md`](./skills/remotion-gpu/references/protocol-and-api.md) — REST/SSE API, deep links, native Remotion headless globals, and POCO F7 Pro benchmark
+- [`skills/remotion-gpu/references/troubleshooting.md`](./skills/remotion-gpu/references/troubleshooting.md) — Android 8–16 / HyperOS battery freezer, blank-frame, `PixelCopy`, and audio mux fixes
+- [`skills/remotion-gpu/scripts/install.sh`](./skills/remotion-gpu/scripts/install.sh) — Cross-agent installer script
 
 ---
 

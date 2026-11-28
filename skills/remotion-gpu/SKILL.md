@@ -1,40 +1,73 @@
 ---
 name: remotion-gpu
-description: Fast hardware Android GPU (Adreno/Mali WebView + MediaCodec H.264/HEVC) live preview and deterministic 60fps video rendering for Remotion projects on Termux/Android via the `remotion-gpu` CLI or MCP server. Use whenever previewing or rendering Remotion compositions on Android/Termux to achieve 10x-20x speedup over CPU SwiftShader.
+description: >-
+  Official skill for Remotion GPU Bridge — hardware-accelerated Android GPU
+  (Adreno/Mali WebView + Hardware MediaCodec H.264/HEVC) live preview and
+  deterministic 60fps Remotion rendering from Termux, Linux proot, and AI
+  coding agents via `remotion-gpu` CLI or MCP server. Use whenever previewing,
+  debugging, or rendering Remotion compositions on Android/Termux to achieve
+  10x–20x faster renders than CPU SwiftShader with zero root and full native
+  `delayRender()` fidelity.
 ---
 
-# Remotion GPU Bridge — AI Agent Skill
+# Remotion GPU Bridge — Official Agent Skill
 
-Use **Remotion GPU Bridge** (`remotion-gpu` CLI or `remotion_gpu_*` MCP tools) whenever you are working on a Remotion video project on Termux/Android and need:
-1. **Clean 9:16 Live Preview** directly on the user's phone screen inside the Android APK.
-2. **Hardware GPU + Hardware `MediaCodec` Rendering** (10x–20x faster than `proot` SwiftShader CPU rendering, with exact 60fps CFR timestamps, BT.709 color fidelity, and full native `delayRender()` support).
+**Remotion GPU Bridge** turns an unrooted Android phone's real GPU (Adreno / Mali / Xclipse) and hardware `MediaCodec` H.264/HEVC silicon into a deterministic 60fps Remotion render worker and clean live-preview companion connected over loopback HTTP (`http://127.0.0.1:9797`).
+
+Created & open-sourced by **Karisyono** ([@kryn.yon](https://instagram.com/kryn.yon) · [github.com/arisynn/remotion-gpu-bridge](https://github.com/arisynn/remotion-gpu-bridge) · MIT License).
 
 ---
 
-## Mandatory Production Workflow
+## When to Activate This Skill
 
-Follow this 4-step workflow for every Remotion render task:
+Activate this skill whenever the user on Android/Termux asks to:
+- Render a Remotion composition to MP4 (`720x1280`, `1080x1920`, `1920x1080`, `60fps`, `h264`/`hevc`).
+- Open a clean live preview of a Remotion Studio or localhost dev server directly on their phone screen.
+- Check Android GPU / `MediaCodec` readiness, wake the companion APK, monitor render progress, or cancel a running GPU render job.
+- Speed up slow `proot-distro` SwiftShader CPU renders by offloading to the phone's hardware GPU.
 
-### Step 1: Verify Bridge & Hardware GPU (`doctor`)
-Before starting a render, verify the Android companion APK (`127.0.0.1:9797`), FFmpeg, and hardware encoders:
+---
+
+## Mandatory 4-Step Production Workflow
+
+Always follow these 4 steps in order:
+
+### Step 1: Check Bridge & Hardware GPU Readiness (`doctor`)
+
+Verify Node.js, FFmpeg, Android `am`, APK `/health`, GPU renderer, and hardware encoders:
+
 ```bash
-remotion-gpu doctor
+remotion-gpu doctor --json
 ```
-If the APK is asleep/offline, wake it automatically:
-```bash
-remotion-gpu launch
-```
+
+- If `apk.reachable` is `false`, wake the APK automatically:
+  ```bash
+  remotion-gpu launch --wait 10
+  ```
+- If background wake times out (common on HyperOS / MIUI / ColorOS before battery optimization exemption is enabled), wake in foreground:
+  ```bash
+  remotion-gpu launch --foreground --wait 12
+  ```
+- If `remotion-gpu` is not installed yet, instruct the user to install the latest APK from [GitHub Releases](https://github.com/arisynn/remotion-gpu-bridge/releases) and run [scripts/install.sh](./scripts/install.sh).
 
 ### Step 2: Live Preview Before Final Render (`preview`)
-Always let the user inspect visual layout, typography, timing, and cutouts on their phone screen before committing to a full render:
-```bash
-# If Remotion Studio or a local dev server is running on port 3000:
-remotion-gpu preview http://127.0.0.1:3000 --title "Live Preview"
-```
-Wait for user confirmation or visual approval before launching the final full-length GPU render.
 
-### Step 3: Render on Hardware GPU (`render`)
-Trigger the deterministic GPU render + parallel audio extraction + lossless FFmpeg mux pipeline:
+Let the user inspect layout, typography, framing, and timing on their actual phone screen before committing to a full-length render:
+
+```bash
+# Open a running Remotion Studio / Vite dev server in the APK Preview tab
+remotion-gpu preview http://127.0.0.1:3000 --title "Live Preview"
+
+# Non-fullscreen mode (keeps the slim 34dp URL bar & tab bar visible)
+remotion-gpu preview http://127.0.0.1:3000 --no-fullscreen --title "Live Preview"
+```
+
+Wait for user confirmation before running a long final render unless the user explicitly asked to render immediately.
+
+### Step 3: Execute Hardware GPU Render (`render`)
+
+Run the full deterministic pipeline (auto-bundle/cache → `/render-bridge` → parallel audio extraction → Android `VirtualDisplay` + `EGL14` + hardware `MediaCodec` → HTTP artifact download → lossless FFmpeg stream-copy mux):
+
 ```bash
 remotion-gpu render <CompositionId> <output.mp4> \
   --project ~/remotion-studio \
@@ -44,37 +77,70 @@ remotion-gpu render <CompositionId> <output.mp4> \
   --audio auto
 ```
 
-Key flags:
-- `--audio auto`: extracts audio in parallel via Remotion `--codec=aac` and muxes losslessly (`-c:v copy -c:a aac -movflags +faststart`).
-- `--audio /path/to/track.mp3`: muxes a pre-cut audio file directly (fastest!).
-- `--audio none`: video-only render.
-- `--codec h264|hevc`: defaults to `h264` for universal social media compatibility.
-- `--capture auto|virtual_display|pixel_copy`: defaults to `auto` (zero-copy `VirtualDisplay` with automatic `PixelCopy` fallback on strict OEM ROMs).
-- `--url http://127.0.0.1:3001/render-bridge`: reuse an already-running bridge server.
+Key options:
+- `--audio auto`: extracts audio track in parallel via Remotion `--codec=aac` and muxes losslessly (`-c:v copy -c:a aac -movflags +faststart`).
+- `--audio /path/to/track.mp3`: muxes an existing audio file directly (**fastest** when you already have the final beat/audio track).
+- `--audio none`: video-only render (ideal for quick visual smoke tests).
+- `--codec h264|hevc`: defaults to `h264` (`High` profile, BT.709) for universal social media compatibility; use `hevc` for smaller 1080p/4K files.
+- `--capture auto|virtual_display|pixel_copy`: defaults to `auto` (zero-copy `VirtualDisplay` OES texture with automatic `PixelCopy` fallback on strict OEM ROMs).
+- `--props '{"title":"Hello"}'` or `--props @props.json`: pass Remotion `inputProps`.
+- `--no-cache`: force a fresh Remotion webpack bundle rebuild (auto-hashes `src/` and `package.json` by default).
+- `--json`: stream NDJSON progress events and final machine-readable summary.
 
-### Step 4: Verify Output Quality (`ffprobe`)
-After rendering finishes, verify stream parameters (`width`, `height`, `60/1` CFR, audio stream, non-zero duration):
+To show live GPU progress on the user's phone screen during render, optionally open the Monitor tab first:
+
 ```bash
-ffprobe -v error -show_entries stream=codec_type,codec_name,width,height,r_frame_rate,avg_frame_rate -show_entries format=duration,size -of default=nw=1 <output.mp4>
+am start -a android.intent.action.VIEW -d "remotiongpu://status" com.remotion.gpubridge/.ui.MainActivity
 ```
+
+### Step 4: Mandatory Stream & Visual QA (`ffprobe` + Keyframe Strip)
+
+Never assume a render succeeded from exit code `0` alone. Always run **both** checks:
+
+1. **Stream metadata check (`ffprobe`)** — verify exact `width`, `height`, `60/1` CFR, `nb_frames`, `bt709`, and audio stream (if expected):
+   ```bash
+   ffprobe -v error \
+     -show_entries stream=codec_type,codec_name,profile,width,height,r_frame_rate,nb_frames,duration,color_space \
+     -of json <output.mp4>
+   ```
+2. **Visual QA contact strip (`ffmpeg`)** — extract 3 representative frames (start, middle, end) into a single image and visually inspect it to guarantee zero blank/black frames, zero clipping, and crisp text/graphics:
+   ```bash
+   ffmpeg -y -i <output.mp4> \
+     -vf "select='eq(n,10)+eq(n,60)+eq(n,110)',scale=360:-1,tile=3x1" \
+     -frames:v 1 /tmp/render_qa.jpg
+   ```
+   *(Adjust frame indices to ~10%, ~50%, ~90% of `nb_frames`.)*
 
 ---
 
 ## MCP Tools Reference
 
-If the agent is connected to `remotion-gpu mcp`, prefer calling the structured MCP tools directly:
-- `remotion_gpu_doctor` — check Node, FFmpeg, APK `/health`, GPU renderer, and hardware encoders
-- `remotion_gpu_launch` — wake the APK via deep link (`remotiongpu://wake`)
-- `remotion_gpu_preview` — open live preview URL inside the APK
-- `remotion_gpu_render` — run full end-to-end GPU render + audio mux
-- `remotion_gpu_status` — inspect active job progress, FPS, and ETA
-- `remotion_gpu_cancel` — cleanly abort an active GPU render job
+When connected to the built-in Stdio JSON-RPC 2.0 MCP server (`remotion-gpu mcp`), prefer calling structured MCP tools directly:
+
+| MCP Tool | Purpose |
+| :--- | :--- |
+| `remotion_gpu_doctor` | Inspect Termux environment, APK `/health`, GPU renderer, and hardware encoders |
+| `remotion_gpu_launch` | Wake the Android APK via `remotiongpu://wake` and wait until ready |
+| `remotion_gpu_preview` | Open a live preview URL in the APK Hardware WebView tab |
+| `remotion_gpu_render` | Run deterministic GPU render + parallel audio mux end-to-end |
+| `remotion_gpu_status` | Poll active render job progress, FPS rate, avg frame ms, and ETA |
+| `remotion_gpu_cancel` | Cleanly cancel an active GPU render job and release GPU/MediaCodec resources |
 
 ---
 
-## Troubleshooting
+## Operational Guardrails
 
-- **APK unreachable on `127.0.0.1:9797`:** Run `remotion-gpu launch --foreground --wait 15`. Ensure the Remotion GPU Bridge APK is installed and battery optimization is disabled for background renders.
-- **Blank frames on `<Img>` or custom fonts:** Ensure you are using the default Mode A `/render-bridge` (not plain `@remotion/player`), so native `window.remotion_setFrame` and `delayRender()` waiting stay active.
-- **OEM ROM throttles background VirtualDisplay:** Retry with `--capture pixel_copy` or `--foreground`.
-- **No audio in output:** Verify the composition actually mounts `<Audio>` or pass `--audio /path/to/audio.mp3` explicitly.
+- **Never run `termux-media-scan`** on Termux (can hang indefinitely when Termux:API is not foregrounded). The Android APK already publishes completed renders via Scoped Storage `MediaStore` to `Download/Remotion_Renders/`.
+- **Strict loopback only:** All traffic stays on `127.0.0.1` (`9797` for APK HTTP/SSE, `3001` for local Remotion bridge). Never expose these ports on `0.0.0.0`.
+- **Prefer Codec2 hardware encoders:** APK `v1.0.1+` automatically prioritizes general-purpose hardware Codec2 (`c2.qti.avc.encoder`, `c2.mtk.*`, `c2.exynos.*`) over legacy `OMX.` and specialized `.cq`/`.hdr` encoders.
+
+---
+
+## Detailed References (Load On Demand)
+
+- **Protocol, REST/SSE API, Deep Links, Native Remotion Bootstrap & Verified Hardware Benchmarks:**
+  [references/protocol-and-api.md](./references/protocol-and-api.md)
+- **Android 8–16 / HyperOS / Blank-Frame / Audio Troubleshooting Playbook:**
+  [references/troubleshooting.md](./references/troubleshooting.md)
+- **1-Command Skill + CLI Installer (Antigravity, Claude Code, Codex, OpenClaw):**
+  [scripts/install.sh](./scripts/install.sh)

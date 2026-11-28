@@ -9,7 +9,7 @@ import { RemotionGpuClient, normalizeJobStatus, sleep } from "../src/client.mjs"
 import { executeGpuRender } from "../src/render.mjs";
 import { runDoctorCheck, startMcpServer } from "../src/mcp.mjs";
 
-const VERSION = "1.0.0";
+const VERSION = "1.0.1";
 
 function printHelp() {
   console.log(`remotion-gpu v${VERSION} — Hardware Android GPU Render & Live Preview CLI for Remotion
@@ -158,23 +158,29 @@ function printDoctorHuman(report) {
     console.log("");
     console.log("Hardware Acceleration Capabilities:");
     if (d.model || d.manufacturer) {
+      const api = d.androidApi ?? d.sdkInt ?? "?";
       console.log(
-        `  Device         : ${[d.manufacturer, d.model].filter(Boolean).join(" ")} (Android ${
-          d.androidVersion || "?"
-        } / API ${d.sdkInt || "?"})`
+        `  Device         : ${[d.manufacturer, d.model].filter(Boolean).join(" ")} (Android API ${api}${
+          d.abi ? ` · ${d.abi}` : ""
+        })`
       );
     }
     if (d.gpuRenderer || d.gpuVendor) {
       console.log(`  GPU            : ${[d.gpuVendor, d.gpuRenderer].filter(Boolean).join(" — ")}`);
     }
-    if (d.webViewVersion) console.log(`  WebView        : ${d.webViewVersion}`);
+    const wv = d.webviewVersion || d.webViewVersion;
+    if (wv) console.log(`  WebView        : ${wv}`);
     if (d.h264Encoder) console.log(`  H.264 Encoder  : ${d.h264Encoder}`);
     if (d.hevcEncoder) console.log(`  HEVC Encoder   : ${d.hevcEncoder}`);
     if (Array.isArray(d.encoders) && d.encoders.length > 0 && !d.h264Encoder && !d.hevcEncoder) {
-      const names = d.encoders.map((e) => `${e.name} (${e.mimeType})`).join(", ");
-      console.log(`  HW Encoders    : ${names}`);
+      const hwNames = d.encoders
+        .filter((e) => e.hardwareAccelerated)
+        .map((e) => `${e.name} (${e.codec || e.mime || e.mimeType})`)
+        .join(", ");
+      if (hwNames) console.log(`  HW Encoders    : ${hwNames}`);
     }
-    if (d.freeStorageBytes) console.log(`  Free Storage   : ${formatBytes(d.freeStorageBytes)}`);
+    const freeBytes = d.freeBytes ?? d.freeStorageBytes;
+    if (freeBytes) console.log(`  Free Storage   : ${formatBytes(freeBytes)}`);
   } else if (!report.apk.reachable) {
     console.log("");
     console.log("Tip: Run `remotion-gpu launch` to wake the Remotion GPU Bridge APK automatically.");
