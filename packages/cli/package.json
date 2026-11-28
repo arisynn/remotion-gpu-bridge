@@ -1,6 +1,6 @@
 {
   "name": "@remotion-gpu-bridge/cli",
-  "version": "1.0.4",
+  "version": "1.1.0",
   "description": "Zero-dependency Termux/Linux CLI and Stdio JSON-RPC 2.0 MCP Server for Remotion GPU Bridge.",
   "type": "module",
   "scripts": {

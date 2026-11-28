@@ -10,7 +10,7 @@ import { executeDevPreview } from "../src/dev.mjs";
 import { executeGpuRender } from "../src/render.mjs";
 import { runDoctorCheck, startMcpServer } from "../src/mcp.mjs";
 
-const VERSION = "1.0.4";
+const VERSION = "1.1.0";
 
 function printHelp() {
   console.log(`remotion-gpu v${VERSION} — Hardware Android GPU Render & Live Preview CLI for Remotion

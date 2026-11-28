@@ -233,4 +233,16 @@ class BridgeModelsTest {
             RenderOutputPublisher.toFriendlyDisplayPath("/storage/emulated/0/Download/Remotion_Renders/test.mp4")
         )
     }
+
+    @Test
+    fun jobManager_clearSession_resetsStatusAndLogs() {
+        JobManager.appendLog("Log uji coba sementara")
+        assertTrue(JobManager.logsFlow.value.isNotEmpty())
+
+        assertTrue(JobManager.clearSession())
+        assertEquals("idle", JobManager.getCurrentStatus().state)
+        assertNull(JobManager.getCurrentStatus().jobId)
+        assertTrue(JobManager.logsFlow.value.isEmpty())
+        assertTrue(JobManager.historyFlow.value.isEmpty())
+    }
 }

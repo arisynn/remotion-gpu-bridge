@@ -45,7 +45,7 @@ class RenderBridgeService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
             ACTION_STOP -> {
-                JobManager.appendLog("Stopping Remotion GPU Bridge service...")
+                JobManager.appendLog("Menghentikan server bridge...")
                 if (JobManager.isBusy()) {
                     JobManager.cancelActiveJob()
                 }
@@ -87,7 +87,7 @@ class RenderBridgeService : Service() {
             server = httpServer
             currentPort = port
             JobManager.setServerRunning(true, port)
-            JobManager.appendLog("Bridge HTTP server listening on http://127.0.0.1:$port")
+            JobManager.appendLog("Server bridge aktif di 127.0.0.1:$port")
             Log.i(TAG, "LocalHttpServer started on 127.0.0.1:$port")
         } catch (t: Throwable) {
             Log.e(TAG, "Failed to start LocalHttpServer on port $port", t)

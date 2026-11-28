@@ -141,7 +141,7 @@ object JobManager {
     }
 
     fun appendLog(message: String) {
-        val stamp = SimpleDateFormat("HH:mm:ss.SSS", Locale.US).format(Date())
+        val stamp = SimpleDateFormat("HH:mm:ss", Locale.US).format(Date())
         val line = "[$stamp] $message"
         Log.i(TAG, message)
         synchronized(this) {
@@ -149,6 +149,22 @@ object JobManager {
                 if (list.size > MAX_LOG_LINES) list.takeLast(MAX_LOG_LINES) else list
             }
             _logsFlow.value = next
+        }
+    }
+
+    /**
+     * Resets completed/failed/cancelled job status, logs, and history back to a clean idle state
+     * without closing the app. Returns false if a render job is currently active.
+     */
+    fun clearSession(): Boolean {
+        synchronized(jobLock) {
+            if (isBusy() || activeRenderJob?.isActive == true) {
+                return false
+            }
+            _statusFlow.value = JobStatus()
+            _logsFlow.value = emptyList()
+            _historyFlow.value = emptyList()
+            return true
         }
     }
 
@@ -274,7 +290,8 @@ object JobManager {
                 }
             }
         }
-        appendLog("Cleaned raw cache for $jobId ($deletedCount file(s), $freedBytes bytes freed)")
+        val freedMb = String.format(Locale.US, "%.1f", freedBytes / (1024.0 * 1024.0))
+        appendLog("Cache sementara dibersihkan ($freedMb MB bebas)")
         return CacheDeleteResponse(
             ok = true,
             jobId = jobId,
@@ -325,8 +342,9 @@ object JobManager {
                 )
             )
         }
-        val tag = if (hasAudio) "Video + Audio" else "Video-only"
-        appendLog("Published final output ($tag) -> $displayPath")
+        val tag = if (hasAudio) "Video + Audio" else "Video"
+        val shortName = displayPath.substringAfterLast('/')
+        appendLog("Hasil final siap ($tag): $shortName")
         emitSse("job.published", BridgeJson.encodeToString(updated))
     }
 
@@ -342,7 +360,7 @@ object JobManager {
         _previewFullscreenFlow.value = req.fullscreen
         _previewUrlFlow.value = req.url
 
-        appendLog("Live preview -> ${req.url} (fullscreen=${req.fullscreen}, bringToFront=${req.bringToFront})")
+        appendLog("Membuka live preview: ${req.title}")
         emitSse("preview.updated", BridgeJson.encodeToString(req))
 
         if (req.bringToFront) {
@@ -405,10 +423,12 @@ object JobManager {
                 error = null
             )
 
+            // Automatically clear previous job logs so every new render starts fresh
+            _logsFlow.value = emptyList()
+
             updateStatus(initialStatus, emitEvent = "job.started")
             appendLog(
-                "Queued $jobId [${req.compositionId}] ${req.width}x${req.height}@${req.fps}fps " +
-                    "frames=${req.startFrame}..${req.startFrame + req.totalFrames - 1} mode=${req.captureMode}"
+                "Memulai render: ${req.compositionId} (${req.width}x${req.height} @ ${req.fps}fps, ${req.totalFrames} frame)"
             )
 
             activeRenderJob = managerScope.launch {
@@ -430,7 +450,7 @@ object JobManager {
             jobToCancel = activeRenderJob
         }
 
-        appendLog("Cancellation requested for ${current.jobId ?: "active job"}")
+        appendLog("Membatalkan proses render...")
         jobToCancel?.cancel(CancellationException("Cancelled by user"))
 
         val cancelled = current.copy(
@@ -461,17 +481,16 @@ object JobManager {
 
             encoder = HardwareVideoEncoder(artifactFile, req)
             appendLog(
-                "Encoder ready: ${encoder.codecDisplayName} (hw=${encoder.isHardwareAccelerated}) " +
-                    "${encoder.width}x${encoder.height}@${encoder.fps}fps"
+                "Encoder GPU siap: ${encoder.codecDisplayName} (${encoder.width}x${encoder.height}@${encoder.fps}fps)"
             )
 
             val firstFrame = req.startFrame
             if (forceFallback) {
                 val fb = PixelCopyWebViewBackend(appContext)
                 backend = fb
-                appendLog("Preparing Mode B (${fb.backendName})...")
-                fb.prepare(req) { meta ->
-                    appendLog("JS bridge ready (${fb.backendName}): ${meta.take(160)}")
+                appendLog("Menyiapkan layar PixelCopy...")
+                fb.prepare(req) {
+                    appendLog("Halaman siap — mulai render frame di GPU...")
                 }
                 checkNotCancelled()
                 updateStatus(
@@ -488,9 +507,9 @@ object JobManager {
                 var frame0Captured = false
 
                 try {
-                    appendLog("Preparing Mode A (${primary.backendName})...")
-                    primary.prepare(req) { meta ->
-                        appendLog("JS bridge ready (${primary.backendName}): ${meta.take(160)}")
+                    appendLog("Menyiapkan layar GPU virtual...")
+                    primary.prepare(req) {
+                        appendLog("Halaman siap — mulai render frame di GPU...")
                     }
                     checkNotCancelled()
                     updateStatus(
@@ -515,12 +534,12 @@ object JobManager {
                     if (!allowAutoFallback) {
                         throw ce
                     }
-                    appendLog("Mode A Frame-0 timed out after 5s; falling back to Mode B PixelCopy")
+                    appendLog("Mode GPU virtual timeout — beralih otomatis ke PixelCopy...")
                 } catch (t: Throwable) {
                     if (!allowAutoFallback) {
                         throw t
                     }
-                    appendLog("Mode A failed (${t.message}); falling back to Mode B PixelCopy")
+                    appendLog("Mode GPU virtual gagal (${t.message}) — beralih ke PixelCopy...")
                 }
 
                 if (!frame0Captured) {
@@ -545,9 +564,9 @@ object JobManager {
 
                     val fallback = PixelCopyWebViewBackend(appContext)
                     backend = fallback
-                    appendLog("Preparing Mode B (${fallback.backendName})...")
-                    fallback.prepare(req) { meta ->
-                        appendLog("JS bridge ready (${fallback.backendName}): ${meta.take(160)}")
+                    appendLog("Menyiapkan layar PixelCopy...")
+                    fallback.prepare(req) {
+                        appendLog("Halaman siap — mulai render frame di GPU...")
                     }
                     checkNotCancelled()
                     updateStatus(
@@ -627,7 +646,7 @@ object JobManager {
                 ),
                 emitEvent = "job.progress"
             )
-            appendLog("Finalizing MP4 muxer for $jobId...")
+            appendLog("Menyimpan & merapikan file MP4...")
 
             activeEncoder.finish()
             activeEncoder.release()
@@ -665,9 +684,9 @@ object JobManager {
                         hasAudio = false
                     )
                 )
+                val sizeMb = String.format(Locale.US, "%.1f", published.bytesWritten / (1024.0 * 1024.0))
                 appendLog(
-                    "Completed $jobId in ${totalElapsedSec}s (${finalFps} fps) -> " +
-                        "${published.displayPath} (${published.bytesWritten} bytes)"
+                    "Selesai dalam ${totalElapsedSec} dtk (${finalFps} fps · $sizeMb MB): ${published.displayPath.substringAfterLast('/')}"
                 )
             } else {
                 // Keep raw video-only MP4 strictly in internal cacheDir until CLI muxes audio & calls /publish
@@ -690,12 +709,11 @@ object JobManager {
                 )
                 updateStatus(completed, emitEvent = "job.completed")
                 appendLog(
-                    "Completed raw GPU video $jobId in ${totalElapsedSec}s (${finalFps} fps, $rawBytes bytes) " +
-                        "— staged in cache (publishToGallery=false; awaiting audio mux)"
+                    "Video GPU selesai (${totalElapsedSec} dtk · ${finalFps} fps) — sedang menggabungkan audio..."
                 )
             }
         } catch (ce: CancellationException) {
-            appendLog("Render $jobId cancelled")
+            appendLog("Render dibatalkan oleh pengguna")
             try {
                 encoder?.release()
             } catch (_: Throwable) {
@@ -713,7 +731,7 @@ object JobManager {
             updateStatus(cancelled, emitEvent = "job.cancelled")
         } catch (t: Throwable) {
             val message = t.message?.takeIf { it.isNotBlank() } ?: t.javaClass.simpleName
-            appendLog("ERROR [$jobId]: $message")
+            appendLog("Gagal render: $message")
             Log.e(TAG, "Render job $jobId failed", t)
             try {
                 encoder?.release()

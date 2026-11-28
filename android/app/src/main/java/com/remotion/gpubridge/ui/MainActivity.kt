@@ -14,6 +14,7 @@ import android.os.Bundle
 import android.os.PowerManager
 import android.provider.Settings
 import android.text.InputType
+import android.text.TextUtils
 import android.view.Gravity
 import android.view.Menu
 import android.view.View
@@ -27,8 +28,10 @@ import android.webkit.WebViewClient
 import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.LinearLayout
+import android.widget.MediaController
 import android.widget.ScrollView
 import android.widget.TextView
+import android.widget.VideoView
 import androidx.activity.OnBackPressedCallback
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.app.ActivityCompat
@@ -48,7 +51,6 @@ import com.remotion.gpubridge.model.DeviceInfoResponse
 import com.remotion.gpubridge.model.JobStatus
 import com.remotion.gpubridge.service.JobManager
 import com.remotion.gpubridge.service.RenderBridgeService
-import com.remotion.gpubridge.service.RenderHistoryItem
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -67,34 +69,47 @@ class MainActivity : AppCompatActivity() {
     private lateinit var monitorTabView: View
     private lateinit var bridgeTabView: View
 
-    // Tab 0: Live Preview
-    private lateinit var previewTopBar: LinearLayout
+    // Tab 0: Dual-Mode Preview (Live Web Preview + Rendered MP4 Player)
+    private lateinit var previewTopBar: FrameLayout
+    private lateinit var previewWebBar: LinearLayout
+    private lateinit var previewVideoBar: LinearLayout
     private lateinit var previewTopDivider: View
+    private lateinit var previewToVideoBtn: MaterialButton
     private lateinit var previewUrlInput: EditText
+    private lateinit var previewVideoTitle: TextView
     private lateinit var previewWebView: WebView
+    private lateinit var previewVideoContainer: FrameLayout
+    private lateinit var previewVideoView: VideoView
     private lateinit var exitFullscreenBtn: MaterialButton
     private var isPreviewFullscreen = false
+    private var isPreviewVideoMode = false
+    private var isWebPreviewSuspendedForRender = false
     private var lastLoadedPreviewUrl: String? = null
+    private var lastDisconnectedRenderJobId: String? = null
+    private var lastAutoShownJobId: String? = null
+    private var renderedVideoUri: String? = null
+    private var renderedVideoTitle: String? = null
+    private var renderedVideoHasAudio: Boolean = false
     private var lastSystemInsets: Insets = Insets.NONE
     private var isSwitchingTab = false
 
-    // Tab 1: GPU Render Monitor
+    // Tab 1: Minimalist GPU Render Monitor + Expandable Terminal
+    private lateinit var monitorHeader: TextView
+    private lateinit var monitorHeroCard: MaterialCardView
     private lateinit var monitorStateBadge: TextView
     private lateinit var monitorBackendBadge: TextView
     private lateinit var monitorPctText: TextView
+    private lateinit var monitorMetricsText: TextView
     private lateinit var monitorProgressBar: LinearProgressIndicator
-    private lateinit var monitorFramesValue: TextView
-    private lateinit var monitorFpsValue: TextView
-    private lateinit var monitorAvgMsValue: TextView
-    private lateinit var monitorEtaValue: TextView
     private lateinit var monitorOutputText: TextView
     private lateinit var monitorPlayBtn: MaterialButton
-    private lateinit var monitorCancelBtn: MaterialButton
-    private lateinit var monitorHistoryLabel: TextView
-    private lateinit var monitorHistoryContainer: LinearLayout
+    private lateinit var monitorActionBtn: MaterialButton
+    private lateinit var monitorExpandBtn: MaterialButton
     private lateinit var monitorLogScroll: ScrollView
     private lateinit var monitorLogText: TextView
-    private var latestPlayableContentUri: String? = null
+    private var isTerminalExpanded = false
+    private var isRenderActive = false
+    private var hasSessionLogs = false
 
     // Tab 2: Bridge & Developer Credits
     private lateinit var bridgeStatusPill: TextView
@@ -138,7 +153,17 @@ class MainActivity : AppCompatActivity() {
                     setPreviewFullscreen(false)
                     return
                 }
-                if (activeTab == TAB_PREVIEW && ::previewWebView.isInitialized && previewWebView.canGoBack()) {
+                if (activeTab == TAB_MONITOR && isTerminalExpanded) {
+                    setTerminalExpanded(false)
+                    return
+                }
+                if (activeTab == TAB_PREVIEW && isPreviewVideoMode) {
+                    showPreviewWebMode()
+                    return
+                }
+                if (activeTab == TAB_PREVIEW && !isPreviewVideoMode &&
+                    ::previewWebView.isInitialized && previewWebView.canGoBack()
+                ) {
                     previewWebView.goBack()
                     return
                 }
@@ -156,21 +181,28 @@ class MainActivity : AppCompatActivity() {
 
     override fun onResume() {
         super.onResume()
-        if (::previewWebView.isInitialized) {
+        if (activeTab == TAB_PREVIEW && !isPreviewVideoMode && !isWebPreviewSuspendedForRender &&
+            ::previewWebView.isInitialized
+        ) {
             previewWebView.onResume()
         }
         updateBatteryButtonLabel()
     }
 
     override fun onPause() {
-        if (::previewWebView.isInitialized) {
-            previewWebView.onPause()
-        }
+        pausePreviewMedia()
         super.onPause()
     }
 
     override fun onDestroy() {
         uiScope.cancel()
+        if (::previewVideoView.isInitialized) {
+            try {
+                previewVideoView.stopPlayback()
+            } catch (_: Throwable) {
+                // Ignore cleanup errors
+            }
+        }
         if (::previewWebView.isInitialized) {
             try {
                 previewWebView.stopLoading()
@@ -275,11 +307,30 @@ class MainActivity : AppCompatActivity() {
             )
         }
 
-        previewTopBar = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
+        previewTopBar = FrameLayout(this).apply {
             setBackgroundColor(COLOR_SURFACE)
             setPadding(dp(8), dp(5), dp(8), dp(5))
+        }
+
+        // Sub-bar A: Live Web Preview Controls
+        previewWebBar = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            layoutParams = FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            )
+        }
+
+        previewToVideoBtn = makeCompactButton("Hasil", primary = true) {
+            val uri = renderedVideoUri ?: return@makeCompactButton
+            showRenderedVideoInPreview(
+                uriString = uri,
+                title = renderedVideoTitle ?: "Hasil Render",
+                autoPlay = true
+            )
+        }.apply {
+            visibility = View.GONE
         }
 
         previewUrlInput = EditText(this).apply {
@@ -315,25 +366,95 @@ class MainActivity : AppCompatActivity() {
             setPreviewFullscreen(!isPreviewFullscreen)
         }
 
-        previewTopBar.addView(
+        previewWebBar.addView(
+            previewToVideoBtn,
+            LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(34)).apply {
+                marginEnd = dp(5)
+            }
+        )
+        previewWebBar.addView(
             previewUrlInput,
             LinearLayout.LayoutParams(0, dp(34), 1f).apply {
                 marginEnd = dp(6)
             }
         )
-        previewTopBar.addView(
+        previewWebBar.addView(
             reloadBtn,
             LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(34)).apply {
                 marginEnd = dp(5)
             }
         )
-        previewTopBar.addView(
+        previewWebBar.addView(
             fullscreenBtn,
             LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(34))
         )
 
+        // Sub-bar B: Built-in Rendered MP4 Player Controls
+        previewVideoBar = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            visibility = View.GONE
+            layoutParams = FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            )
+        }
+
+        val previewToWebBtn = makeCompactButton("Web", primary = false) {
+            showPreviewWebMode()
+        }
+
+        previewVideoTitle = TextView(this).apply {
+            text = "Hasil Render"
+            setTextColor(COLOR_PRIMARY)
+            textSize = 12.5f
+            typeface = Typeface.DEFAULT_BOLD
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.MIDDLE
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(4), 0, dp(4), 0)
+        }
+
+        val previewOpenGalleryBtn = makeCompactButton("Galeri", primary = false) {
+            renderedVideoUri?.let { openVideoContentUri(it) }
+        }
+
+        val previewVideoFullBtn = makeCompactButton("Full", primary = false) {
+            setPreviewFullscreen(!isPreviewFullscreen)
+        }
+
+        previewVideoBar.addView(
+            previewToWebBtn,
+            LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(34)).apply {
+                marginEnd = dp(6)
+            }
+        )
+        previewVideoBar.addView(
+            previewVideoTitle,
+            LinearLayout.LayoutParams(0, dp(34), 1f).apply {
+                marginEnd = dp(6)
+            }
+        )
+        previewVideoBar.addView(
+            previewOpenGalleryBtn,
+            LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(34)).apply {
+                marginEnd = dp(5)
+            }
+        )
+        previewVideoBar.addView(
+            previewVideoFullBtn,
+            LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(34))
+        )
+
+        previewTopBar.addView(previewWebBar)
+        previewTopBar.addView(previewVideoBar)
+
         previewTopDivider = View(this).apply {
             setBackgroundColor(COLOR_BORDER)
+        }
+
+        val previewStage = FrameLayout(this).apply {
+            setBackgroundColor(COLOR_BG)
         }
 
         previewWebView = WebView(this).apply {
@@ -359,7 +480,7 @@ class MainActivity : AppCompatActivity() {
                 override fun onPageFinished(view: WebView?, url: String?) {
                     super.onPageFinished(view, url)
                     if (!isFinishing && !isDestroyed && !url.isNullOrBlank() &&
-                        !url.startsWith("data:") && !previewUrlInput.hasFocus()
+                        !url.startsWith("data:") && url != "about:blank" && !previewUrlInput.hasFocus()
                     ) {
                         previewUrlInput.setText(url)
                     }
@@ -369,11 +490,54 @@ class MainActivity : AppCompatActivity() {
                     view: WebView?,
                     detail: RenderProcessGoneDetail?
                 ): Boolean {
-                    JobManager.appendLog("Preview WebView renderer exited; recovering cleanly")
+                    JobManager.appendLog("Preview WebView terhenti sementara — memulihkan otomatis")
                     return true
                 }
             }
         }
+
+        previewVideoContainer = FrameLayout(this).apply {
+            setBackgroundColor(COLOR_BG)
+            visibility = View.GONE
+            layoutParams = FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT
+            )
+        }
+
+        val mediaController = MediaController(this)
+        previewVideoView = VideoView(this).apply {
+            setMediaController(mediaController)
+            setOnPreparedListener { mp ->
+                mp.isLooping = true
+                if (activeTab == TAB_PREVIEW && isPreviewVideoMode) {
+                    start()
+                }
+            }
+            setOnErrorListener { _, what, extra ->
+                JobManager.appendLog("Video preview tidak dapat diputar ($what/$extra) — coba tombol Galeri")
+                true
+            }
+        }
+        mediaController.setAnchorView(previewVideoContainer)
+
+        previewVideoContainer.addView(
+            previewVideoView,
+            FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                Gravity.CENTER
+            )
+        )
+
+        previewStage.addView(
+            previewWebView,
+            FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT
+            )
+        )
+        previewStage.addView(previewVideoContainer)
 
         column.addView(
             previewTopBar,
@@ -390,7 +554,7 @@ class MainActivity : AppCompatActivity() {
             )
         )
         column.addView(
-            previewWebView,
+            previewStage,
             LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 0,
@@ -399,7 +563,7 @@ class MainActivity : AppCompatActivity() {
         )
         container.addView(column)
 
-        exitFullscreenBtn = makeCompactButton("Exit Fullscreen", primary = false) {
+        exitFullscreenBtn = makeCompactButton("Keluar Full", primary = false) {
             setPreviewFullscreen(false)
         }.apply {
             visibility = View.GONE
@@ -423,27 +587,27 @@ class MainActivity : AppCompatActivity() {
     private fun buildMonitorTab(): View {
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(16), dp(16), dp(16), dp(12))
+            setPadding(dp(14), dp(14), dp(14), dp(10))
             layoutParams = FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.MATCH_PARENT
             )
         }
 
-        val header = TextView(this).apply {
-            text = "GPU RENDER MONITOR"
+        monitorHeader = TextView(this).apply {
+            text = "MONITOR RENDER"
             setTextColor(COLOR_PRIMARY)
-            textSize = 12f
+            textSize = 11.5f
             letterSpacing = 0.14f
             typeface = Typeface.DEFAULT_BOLD
         }
-        root.addView(header)
+        root.addView(monitorHeader)
 
-        // Hero Progress Card
-        val heroCard = makeCard()
+        // Minimalist Hero Progress Card
+        monitorHeroCard = makeCard()
         val heroBody = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(18), dp(16), dp(18), dp(16))
+            setPadding(dp(14), dp(12), dp(14), dp(12))
         }
 
         val badgesRow = LinearLayout(this).apply {
@@ -451,33 +615,53 @@ class MainActivity : AppCompatActivity() {
             gravity = Gravity.CENTER_VERTICAL
         }
 
-        monitorStateBadge = makePill("IDLE", COLOR_SURFACE_VARIANT, COLOR_TEXT_PRIMARY)
+        monitorStateBadge = makePill("SIAP", COLOR_SURFACE_VARIANT, COLOR_TEXT_PRIMARY)
         monitorBackendBadge = makePill("STANDBY", COLOR_SURFACE_VARIANT, COLOR_PRIMARY)
 
         badgesRow.addView(monitorStateBadge)
-        badgesRow.addView(
-            View(this),
-            LinearLayout.LayoutParams(0, 1, 1f)
-        )
+        badgesRow.addView(View(this), LinearLayout.LayoutParams(0, 1, 1f))
         badgesRow.addView(monitorBackendBadge)
         heroBody.addView(badgesRow)
 
-        monitorPctText = TextView(this).apply {
-            text = "0.0%"
-            setTextColor(COLOR_PRIMARY)
-            textSize = 44f
-            typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
-            setPadding(0, dp(10), 0, dp(6))
+        val statsRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, dp(8), 0, dp(6))
         }
-        heroBody.addView(monitorPctText)
+
+        monitorPctText = TextView(this).apply {
+            text = "0%"
+            setTextColor(COLOR_PRIMARY)
+            textSize = 30f
+            typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+        }
+
+        monitorMetricsText = TextView(this).apply {
+            text = "Menunggu tugas"
+            setTextColor(COLOR_TEXT_MUTED)
+            textSize = 11.5f
+            typeface = Typeface.MONOSPACE
+            gravity = Gravity.END
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
+        }
+
+        statsRow.addView(monitorPctText)
+        statsRow.addView(
+            monitorMetricsText,
+            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                marginStart = dp(10)
+            }
+        )
+        heroBody.addView(statsRow)
 
         monitorProgressBar = LinearProgressIndicator(this).apply {
             max = 1000
             progress = 0
             setIndicatorColor(COLOR_PRIMARY)
             trackColor = COLOR_SURFACE_VARIANT
-            trackThickness = dp(8)
-            trackCornerRadius = dp(4)
+            trackThickness = dp(6)
+            trackCornerRadius = dp(3)
         }
         heroBody.addView(
             monitorProgressBar,
@@ -485,33 +669,16 @@ class MainActivity : AppCompatActivity() {
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT
             ).apply {
-                bottomMargin = dp(14)
+                bottomMargin = dp(8)
             }
         )
 
-        // 2x2 Metrics Grid
-        val row1 = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        val (framesBox, framesVal) = makeMetricBox("FRAMES", "0 / 0")
-        val (fpsBox, fpsVal) = makeMetricBox("SPEED", "0.0 fps")
-        monitorFramesValue = framesVal
-        monitorFpsValue = fpsVal
-        row1.addView(framesBox, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = dp(8) })
-        row1.addView(fpsBox, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-        heroBody.addView(row1, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { bottomMargin = dp(8) })
-
-        val row2 = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        val (avgBox, avgVal) = makeMetricBox("AVG FRAME", "0.0 ms")
-        val (etaBox, etaVal) = makeMetricBox("ETA / ELAPSED", "0s / 0s")
-        monitorAvgMsValue = avgVal
-        monitorEtaValue = etaVal
-        row2.addView(avgBox, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = dp(8) })
-        row2.addView(etaBox, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-        heroBody.addView(row2, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply { bottomMargin = dp(12) })
-
         monitorOutputText = TextView(this).apply {
-            text = "Ready for render jobs on http://127.0.0.1:9797"
+            text = "Siap menerima perintah dari Termux"
             setTextColor(COLOR_TEXT_MUTED)
-            textSize = 12.5f
+            textSize = 12f
+            maxLines = 2
+            ellipsize = TextUtils.TruncateAt.END
         }
         heroBody.addView(monitorOutputText)
 
@@ -521,92 +688,110 @@ class MainActivity : AppCompatActivity() {
         }
 
         monitorPlayBtn = MaterialButton(this).apply {
-            text = "Play Final Video"
+            text = "Lihat Hasil"
             isAllCaps = false
+            textSize = 12.5f
+            minHeight = 0
+            minimumHeight = 0
+            insetTop = 0
+            insetBottom = 0
             isEnabled = false
             alpha = 0.4f
             setTextColor(COLOR_BG)
             backgroundTintList = ColorStateList.valueOf(COLOR_ONLINE)
-            cornerRadius = dp(10)
+            cornerRadius = dp(9)
             setOnClickListener {
-                latestPlayableContentUri?.let { openVideoContentUri(it) }
+                val uri = renderedVideoUri ?: return@setOnClickListener
+                switchTab(TAB_PREVIEW, syncNav = true)
+                showRenderedVideoInPreview(
+                    uriString = uri,
+                    title = renderedVideoTitle ?: "Hasil Render",
+                    autoPlay = true
+                )
             }
         }
 
-        monitorCancelBtn = MaterialButton(this).apply {
-            text = "Cancel"
+        monitorActionBtn = MaterialButton(this).apply {
+            text = "Bersihkan"
             isAllCaps = false
+            textSize = 12.5f
+            minHeight = 0
+            minimumHeight = 0
+            insetTop = 0
+            insetBottom = 0
             isEnabled = false
             alpha = 0.4f
-            setTextColor(COLOR_BG)
-            backgroundTintList = ColorStateList.valueOf(COLOR_DANGER)
-            cornerRadius = dp(10)
-            setOnClickListener { JobManager.cancelActiveJob() }
+            setTextColor(COLOR_TEXT_PRIMARY)
+            backgroundTintList = ColorStateList.valueOf(COLOR_SURFACE_VARIANT)
+            strokeColor = ColorStateList.valueOf(COLOR_BORDER)
+            strokeWidth = dp(1)
+            cornerRadius = dp(9)
+            setOnClickListener {
+                if (isRenderActive) {
+                    JobManager.cancelActiveJob()
+                } else {
+                    clearAllSessionState()
+                }
+            }
         }
 
         actionRow.addView(
             monitorPlayBtn,
-            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.4f).apply {
+            LinearLayout.LayoutParams(0, dp(36), 1.35f).apply {
                 marginEnd = dp(8)
             }
         )
         actionRow.addView(
-            monitorCancelBtn,
-            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+            monitorActionBtn,
+            LinearLayout.LayoutParams(0, dp(36), 1f)
         )
         heroBody.addView(
             actionRow,
             LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT
-            ).apply { topMargin = dp(12) }
+            ).apply { topMargin = dp(10) }
         )
 
-        heroCard.addView(heroBody)
+        monitorHeroCard.addView(heroBody)
         root.addView(
-            heroCard,
+            monitorHeroCard,
             LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT
             ).apply {
-                topMargin = dp(10)
+                topMargin = dp(8)
                 bottomMargin = dp(10)
             }
         )
 
-        monitorHistoryLabel = TextView(this).apply {
-            text = "FINAL RENDER HISTORY (GALLERY)"
-            setTextColor(COLOR_TEXT_MUTED)
-            textSize = 11f
-            letterSpacing = 0.12f
-            typeface = Typeface.DEFAULT_BOLD
-            visibility = View.GONE
+        // Activity Terminal Header + Perbesar/Kecilkan Toggle
+        val logHeaderRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
         }
-        root.addView(monitorHistoryLabel)
-
-        monitorHistoryContainer = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            visibility = View.GONE
-        }
-        root.addView(
-            monitorHistoryContainer,
-            LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT
-            ).apply {
-                topMargin = dp(4)
-                bottomMargin = dp(10)
-            }
-        )
 
         val logLabel = TextView(this).apply {
-            text = "LIVE BRIDGE TERMINAL"
+            text = "AKTIVITAS"
             setTextColor(COLOR_TEXT_MUTED)
             textSize = 11.5f
             letterSpacing = 0.12f
             typeface = Typeface.DEFAULT_BOLD
         }
-        root.addView(logLabel)
+
+        monitorExpandBtn = makeCompactButton("Perbesar", primary = false) {
+            setTerminalExpanded(!isTerminalExpanded)
+        }
+
+        logHeaderRow.addView(
+            logLabel,
+            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        )
+        logHeaderRow.addView(
+            monitorExpandBtn,
+            LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(28))
+        )
+        root.addView(logHeaderRow)
 
         val logCard = makeCard(bgColor = COLOR_TERMINAL_BG)
         monitorLogScroll = ScrollView(this).apply {
@@ -614,7 +799,7 @@ class MainActivity : AppCompatActivity() {
             isVerticalScrollBarEnabled = true
         }
         monitorLogText = TextView(this).apply {
-            text = "Bridge logs will appear here..."
+            text = "Siap menerima perintah dari Termux..."
             setTextColor(COLOR_TERMINAL_TEXT)
             textSize = 11.5f
             typeface = Typeface.MONOSPACE
@@ -856,28 +1041,25 @@ class MainActivity : AppCompatActivity() {
         }
 
         uiScope.launch {
-            JobManager.historyFlow.collect { items ->
-                renderHistoryList(items)
-            }
-        }
-
-        uiScope.launch {
             JobManager.logsFlow.collect { lines ->
+                hasSessionLogs = lines.isNotEmpty()
                 if (lines.isEmpty()) {
-                    monitorLogText.text = "Bridge ready. Waiting for Termux CLI commands..."
+                    monitorLogText.text = "Siap menerima perintah dari Termux..."
                 } else {
                     monitorLogText.text = lines.joinToString("\n")
                     monitorLogScroll.post {
                         monitorLogScroll.fullScroll(View.FOCUS_DOWN)
                     }
                 }
+                refreshMonitorActionButton(JobManager.getCurrentStatus())
             }
         }
 
         uiScope.launch {
             JobManager.previewUrlFlow.collect { url ->
-                if (!url.isNullOrBlank() && url != lastLoadedPreviewUrl) {
+                if (!url.isNullOrBlank() && (url != lastLoadedPreviewUrl || isPreviewVideoMode || isWebPreviewSuspendedForRender)) {
                     switchTab(TAB_PREVIEW)
+                    showPreviewWebMode()
                     loadPreviewUrl(url)
                     setPreviewFullscreen(JobManager.previewFullscreenFlow.value)
                 }
@@ -907,8 +1089,16 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun renderJobStatus(status: JobStatus) {
-        val stateUpper = status.state.uppercase(Locale.US)
-        monitorStateBadge.text = stateUpper
+        val stateLabel = when (status.state) {
+            "preparing" -> "MEMPERSIAPKAN"
+            "rendering" -> "MERENDER"
+            "finalizing" -> "FINALISASI"
+            "completed" -> "SELESAI"
+            "failed" -> "GAGAL"
+            "cancelled" -> "DIBATALKAN"
+            else -> "SIAP"
+        }
+        monitorStateBadge.text = stateLabel
         when (status.state) {
             "rendering", "preparing", "finalizing" -> {
                 monitorStateBadge.setTextColor(COLOR_BG)
@@ -928,8 +1118,20 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
-        monitorBackendBadge.text = (status.captureBackend ?: "standby").uppercase(Locale.US)
-        monitorPctText.text = String.format(Locale.US, "%.1f%%", status.pct.coerceIn(0.0, 100.0))
+        val backendLabel = when (status.captureBackend) {
+            "virtual_display_gl", "virtual_display_oes" -> "GPU ADRENO"
+            "pixelcopy_fallback" -> "PIXELCOPY"
+            null, "" -> "STANDBY"
+            else -> status.captureBackend.uppercase(Locale.US)
+        }
+        monitorBackendBadge.text = backendLabel
+
+        val pctClamped = status.pct.coerceIn(0.0, 100.0)
+        monitorPctText.text = if (status.state == "idle") {
+            "0%"
+        } else {
+            String.format(Locale.US, "%.1f%%", pctClamped)
+        }
 
         val isIndeterminate = status.state == "preparing" || status.state == "finalizing"
         try {
@@ -940,7 +1142,7 @@ class MainActivity : AppCompatActivity() {
                 monitorProgressBar.visibility = prevVisibility
             }
             if (!isIndeterminate) {
-                monitorProgressBar.setProgressCompat((status.pct * 10.0).toInt().coerceIn(0, 1000), true)
+                monitorProgressBar.setProgressCompat((pctClamped * 10.0).toInt().coerceIn(0, 1000), true)
             }
         } catch (_: Throwable) {
             // Ignore transient indicator mode switch glitches
@@ -951,23 +1153,43 @@ class MainActivity : AppCompatActivity() {
         } else {
             0
         }
-        monitorFramesValue.text = "$doneFrames / ${status.totalFrames}"
-        monitorFpsValue.text = String.format(Locale.US, "%.1f fps", status.fpsRate)
-        monitorAvgMsValue.text = String.format(Locale.US, "%.1f ms", status.avgFrameMs)
-        monitorEtaValue.text = String.format(Locale.US, "%.0fs / %.0fs", status.etaSec, status.elapsedSec)
+        monitorMetricsText.text = when {
+            status.state == "idle" -> "Menunggu tugas"
+            status.state == "preparing" -> "Menyiapkan GPU..."
+            status.totalFrames > 0 -> String.format(
+                Locale.US,
+                "%d/%d · %.1f fps · %.0f dtk",
+                doneFrames,
+                status.totalFrames,
+                status.fpsRate,
+                status.elapsedSec
+            )
+            else -> String.format(Locale.US, "%.0f dtk", status.elapsedSec)
+        }
 
+        val friendlyFile = status.outputPath?.substringAfterLast('/')
         monitorOutputText.text = when {
-            !status.error.isNullOrBlank() -> "Error: ${status.error}"
-            status.state == "completed" && status.publishedToGallery && !status.outputPath.isNullOrBlank() -> {
-                val mediaLabel = if (status.hasAudio) "Final (Video + Audio)" else "Final Output"
-                "$mediaLabel: ${status.outputPath}"
+            !status.error.isNullOrBlank() -> "Gagal: ${status.error}"
+            status.state == "completed" && status.publishedToGallery && !friendlyFile.isNullOrBlank() -> {
+                val tag = if (status.hasAudio) "Video + Audio" else "Video"
+                "Selesai ($tag): $friendlyFile"
             }
             status.state == "completed" && !status.publishedToGallery -> {
-                "Raw GPU video staged in cache — waiting for audio mux & publish..."
+                "Video GPU selesai — sedang menggabungkan audio..."
             }
-            !status.outputPath.isNullOrBlank() -> "Output: ${status.outputPath}"
-            status.jobId != null -> "Job ${status.jobId} · ${status.compositionId ?: "Main"}"
-            else -> "Ready for render jobs on http://127.0.0.1:${JobManager.activePortFlow.value}"
+            status.state == "rendering" -> "Merender ${status.compositionId ?: "Main"}..."
+            status.state == "preparing" -> "Menyiapkan halaman & encoder GPU..."
+            status.state == "finalizing" -> "Menyimpan file video..."
+            status.state == "cancelled" -> "Render dibatalkan."
+            else -> "Siap menerima perintah dari Termux"
+        }
+
+        // Automatically disconnect live web preview when a new render begins so GPU/RAM go 100% to rendering
+        if ((status.state == "preparing" || status.state == "rendering") &&
+            status.jobId != null && status.jobId != lastDisconnectedRenderJobId
+        ) {
+            lastDisconnectedRenderJobId = status.jobId
+            disconnectLivePreviewForRender()
         }
 
         val playableUri = if (status.state == "completed" && status.publishedToGallery) {
@@ -975,70 +1197,199 @@ class MainActivity : AppCompatActivity() {
         } else {
             null
         }
-        latestPlayableContentUri = playableUri
-        val canPlay = playableUri != null
+
+        if (playableUri != null) {
+            renderedVideoUri = playableUri
+            renderedVideoTitle = friendlyFile ?: (status.compositionId ?: "Hasil Render")
+            renderedVideoHasAudio = status.hasAudio
+            if (::previewToVideoBtn.isInitialized) {
+                previewToVideoBtn.visibility = View.VISIBLE
+            }
+            // Automatically jump to Tab Preview & play the final MP4 once when a job finishes
+            if (status.jobId != null && status.jobId != lastAutoShownJobId) {
+                lastAutoShownJobId = status.jobId
+                switchTab(TAB_PREVIEW, syncNav = true)
+                showRenderedVideoInPreview(
+                    uriString = playableUri,
+                    title = renderedVideoTitle ?: "Hasil Render",
+                    autoPlay = true
+                )
+            }
+        }
+
+        val canPlay = !renderedVideoUri.isNullOrBlank()
         monitorPlayBtn.isEnabled = canPlay
         monitorPlayBtn.alpha = if (canPlay) 1f else 0.4f
-        monitorPlayBtn.text = if (status.hasAudio && canPlay) "Play Final (Audio)" else "Play Final Video"
+        monitorPlayBtn.text = if (renderedVideoHasAudio && canPlay) "Lihat Hasil (Audio)" else "Lihat Hasil"
 
-        val active = status.state == "preparing" || status.state == "rendering" || status.state == "finalizing"
-        monitorCancelBtn.isEnabled = active
-        monitorCancelBtn.alpha = if (active) 1f else 0.4f
+        refreshMonitorActionButton(status)
     }
 
-    private fun renderHistoryList(items: List<RenderHistoryItem>) {
-        if (!::monitorHistoryContainer.isInitialized) return
-        monitorHistoryContainer.removeAllViews()
-        if (items.isEmpty()) {
-            monitorHistoryLabel.visibility = View.GONE
-            monitorHistoryContainer.visibility = View.GONE
+    private fun refreshMonitorActionButton(status: JobStatus) {
+        if (!::monitorActionBtn.isInitialized) return
+        val active = status.state == "preparing" || status.state == "rendering" || status.state == "finalizing"
+        isRenderActive = active
+        if (active) {
+            monitorActionBtn.text = "Batalkan"
+            monitorActionBtn.isEnabled = true
+            monitorActionBtn.alpha = 1f
+            monitorActionBtn.setTextColor(COLOR_BG)
+            monitorActionBtn.backgroundTintList = ColorStateList.valueOf(COLOR_DANGER)
+            monitorActionBtn.strokeWidth = 0
+        } else {
+            val canClear = status.state != "idle" || hasSessionLogs || !renderedVideoUri.isNullOrBlank()
+            monitorActionBtn.text = "Bersihkan"
+            monitorActionBtn.isEnabled = canClear
+            monitorActionBtn.alpha = if (canClear) 1f else 0.4f
+            monitorActionBtn.setTextColor(COLOR_TEXT_PRIMARY)
+            monitorActionBtn.backgroundTintList = ColorStateList.valueOf(COLOR_SURFACE_VARIANT)
+            monitorActionBtn.strokeColor = ColorStateList.valueOf(COLOR_BORDER)
+            monitorActionBtn.strokeWidth = dp(1)
+        }
+    }
+
+    private fun setTerminalExpanded(expanded: Boolean) {
+        isTerminalExpanded = expanded
+        if (::monitorHeader.isInitialized) {
+            monitorHeader.visibility = if (expanded) View.GONE else View.VISIBLE
+        }
+        if (::monitorHeroCard.isInitialized) {
+            monitorHeroCard.visibility = if (expanded) View.GONE else View.VISIBLE
+        }
+        if (::monitorExpandBtn.isInitialized) {
+            monitorExpandBtn.text = if (expanded) "Kecilkan" else "Perbesar"
+        }
+        if (::monitorLogText.isInitialized) {
+            monitorLogText.textSize = if (expanded) 12.5f else 11.5f
+        }
+    }
+
+    private fun disconnectLivePreviewForRender() {
+        isWebPreviewSuspendedForRender = true
+        if (::previewVideoView.isInitialized && previewVideoView.isPlaying) {
+            try {
+                previewVideoView.pause()
+            } catch (_: Throwable) {
+                // Ignore
+            }
+        }
+        if (::previewWebView.isInitialized) {
+            try {
+                previewWebView.stopLoading()
+                previewWebView.onPause()
+                previewWebView.loadUrl("about:blank")
+            } catch (_: Throwable) {
+                // Ignore
+            }
+        }
+    }
+
+    private fun showPreviewWebMode() {
+        isPreviewVideoMode = false
+        if (::previewVideoView.isInitialized) {
+            try {
+                if (previewVideoView.isPlaying) {
+                    previewVideoView.pause()
+                }
+            } catch (_: Throwable) {
+                // Ignore
+            }
+        }
+        if (::previewVideoContainer.isInitialized) {
+            previewVideoContainer.visibility = View.GONE
+        }
+        if (::previewWebView.isInitialized) {
+            previewWebView.visibility = View.VISIBLE
+            if (!isWebPreviewSuspendedForRender) {
+                previewWebView.onResume()
+            }
+        }
+        if (::previewVideoBar.isInitialized) {
+            previewVideoBar.visibility = View.GONE
+        }
+        if (::previewWebBar.isInitialized) {
+            previewWebBar.visibility = View.VISIBLE
+        }
+        if (::previewToVideoBtn.isInitialized) {
+            previewToVideoBtn.visibility = if (renderedVideoUri.isNullOrBlank()) View.GONE else View.VISIBLE
+        }
+    }
+
+    private fun showRenderedVideoInPreview(uriString: String, title: String, autoPlay: Boolean) {
+        isPreviewVideoMode = true
+        if (::previewWebView.isInitialized) {
+            try {
+                previewWebView.onPause()
+            } catch (_: Throwable) {
+                // Ignore
+            }
+            previewWebView.visibility = View.GONE
+        }
+        if (::previewWebBar.isInitialized) {
+            previewWebBar.visibility = View.GONE
+        }
+        if (::previewVideoBar.isInitialized) {
+            previewVideoBar.visibility = View.VISIBLE
+        }
+        if (::previewVideoTitle.isInitialized) {
+            previewVideoTitle.text = "Hasil · $title"
+        }
+        if (::previewVideoContainer.isInitialized) {
+            previewVideoContainer.visibility = View.VISIBLE
+        }
+        if (::previewVideoView.isInitialized) {
+            try {
+                previewVideoView.stopPlayback()
+                previewVideoView.setVideoURI(Uri.parse(uriString))
+                previewVideoView.requestFocus()
+                if (autoPlay) {
+                    previewVideoView.start()
+                }
+            } catch (t: Throwable) {
+                JobManager.appendLog("Gagal memuat preview hasil: ${t.message}")
+            }
+        }
+    }
+
+    private fun pausePreviewMedia() {
+        if (::previewVideoView.isInitialized) {
+            try {
+                if (previewVideoView.isPlaying) {
+                    previewVideoView.pause()
+                }
+            } catch (_: Throwable) {
+                // Ignore
+            }
+        }
+        if (::previewWebView.isInitialized) {
+            try {
+                previewWebView.onPause()
+            } catch (_: Throwable) {
+                // Ignore
+            }
+        }
+    }
+
+    private fun clearAllSessionState() {
+        if (!JobManager.clearSession()) {
             return
         }
-        monitorHistoryLabel.visibility = View.VISIBLE
-        monitorHistoryContainer.visibility = View.VISIBLE
-
-        items.take(3).forEach { item ->
-            val row = LinearLayout(this).apply {
-                orientation = LinearLayout.HORIZONTAL
-                gravity = Gravity.CENTER_VERTICAL
-                background = roundedDrawable(COLOR_SURFACE, dp(10), COLOR_BORDER, dp(1))
-                setPadding(dp(10), dp(7), dp(10), dp(7))
+        renderedVideoUri = null
+        renderedVideoTitle = null
+        renderedVideoHasAudio = false
+        lastAutoShownJobId = null
+        lastDisconnectedRenderJobId = null
+        isWebPreviewSuspendedForRender = false
+        if (::previewVideoView.isInitialized) {
+            try {
+                previewVideoView.stopPlayback()
+            } catch (_: Throwable) {
+                // Ignore
             }
-            val sizeMb = item.bytesWritten / (1024.0 * 1024.0)
-            val audioBadge = if (item.hasAudio) "AUDIO" else "VIDEO"
-            val label = TextView(this).apply {
-                text = String.format(
-                    Locale.US,
-                    "[%s] %s (%.1f MB)",
-                    audioBadge,
-                    item.outputPath.substringAfterLast('/'),
-                    sizeMb
-                )
-                setTextColor(COLOR_TEXT_PRIMARY)
-                textSize = 12f
-                maxLines = 1
-            }
-            row.addView(label, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-
-            if (!item.contentUri.isNullOrBlank()) {
-                val playChip = makeCompactButton("Play", primary = true) {
-                    openVideoContentUri(item.contentUri)
-                }
-                row.addView(
-                    playChip,
-                    LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(28)).apply {
-                        marginStart = dp(8)
-                    }
-                )
-            }
-            monitorHistoryContainer.addView(
-                row,
-                LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT,
-                    ViewGroup.LayoutParams.WRAP_CONTENT
-                ).apply { bottomMargin = dp(5) }
-            )
         }
+        showPreviewWebMode()
+        setTerminalExpanded(false)
+        renderJobStatus(JobManager.getCurrentStatus())
     }
 
     private fun openVideoContentUri(uriString: String) {
@@ -1049,7 +1400,7 @@ class MainActivity : AppCompatActivity() {
             }
             startActivity(intent)
         } catch (t: Throwable) {
-            JobManager.appendLog("Unable to open video player for $uriString: ${t.message}")
+            JobManager.appendLog("Tidak dapat membuka pemutar galeri: ${t.message}")
         }
     }
 
@@ -1100,7 +1451,7 @@ class MainActivity : AppCompatActivity() {
             when (data.host?.lowercase(Locale.US)) {
                 "wake" -> {
                     RenderBridgeService.start(this)
-                    JobManager.appendLog("Deep link wake received")
+                    JobManager.appendLog("Aplikasi dibangunkan dari Termux")
                     if (data.getQueryParameter("background") == "1") {
                         moveTaskToBack(true)
                     } else {
@@ -1152,6 +1503,7 @@ class MainActivity : AppCompatActivity() {
         if (isSwitchingTab) return
         isSwitchingTab = true
         try {
+            val previousTab = activeTab
             activeTab = tabIndex
             previewTabView.visibility = if (tabIndex == TAB_PREVIEW) View.VISIBLE else View.GONE
             monitorTabView.visibility = if (tabIndex == TAB_MONITOR) View.VISIBLE else View.GONE
@@ -1159,6 +1511,13 @@ class MainActivity : AppCompatActivity() {
 
             if (syncNav && bottomNav.selectedItemId != tabIndex) {
                 bottomNav.selectedItemId = tabIndex
+            }
+            if (previousTab == TAB_PREVIEW && tabIndex != TAB_PREVIEW) {
+                pausePreviewMedia()
+            } else if (tabIndex == TAB_PREVIEW && !isPreviewVideoMode && !isWebPreviewSuspendedForRender) {
+                if (::previewWebView.isInitialized) {
+                    previewWebView.onResume()
+                }
             }
             if (tabIndex != TAB_PREVIEW && isPreviewFullscreen) {
                 setPreviewFullscreen(false)
@@ -1175,14 +1534,17 @@ class MainActivity : AppCompatActivity() {
         } else {
             "http://$cleaned"
         }
+        isWebPreviewSuspendedForRender = false
         lastLoadedPreviewUrl = finalUrl
+        showPreviewWebMode()
         previewUrlInput.setText(finalUrl)
         try {
             if (::previewWebView.isInitialized) {
+                previewWebView.onResume()
                 previewWebView.loadUrl(finalUrl)
             }
         } catch (t: Throwable) {
-            JobManager.appendLog("Unable to load preview URL $finalUrl: ${t.message}")
+            JobManager.appendLog("Gagal membuka preview $finalUrl: ${t.message}")
         }
     }
 
@@ -1302,31 +1664,6 @@ class MainActivity : AppCompatActivity() {
             background = roundedDrawable(bgColor, dp(20))
             setPadding(dp(12), dp(5), dp(12), dp(5))
         }
-    }
-
-    private fun makeMetricBox(label: String, initialValue: String): Pair<LinearLayout, TextView> {
-        val box = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            background = roundedDrawable(COLOR_SURFACE_VARIANT, dp(10), COLOR_BORDER, dp(1))
-            setPadding(dp(12), dp(10), dp(12), dp(10))
-        }
-        val labelView = TextView(this).apply {
-            text = label
-            setTextColor(COLOR_TEXT_MUTED)
-            textSize = 10.5f
-            letterSpacing = 0.1f
-            typeface = Typeface.DEFAULT_BOLD
-        }
-        val valueView = TextView(this).apply {
-            text = initialValue
-            setTextColor(COLOR_TEXT_PRIMARY)
-            textSize = 15.5f
-            typeface = Typeface.DEFAULT_BOLD
-            setPadding(0, dp(3), 0, 0)
-        }
-        box.addView(labelView)
-        box.addView(valueView)
-        return box to valueView
     }
 
     private fun makeCompactButton(label: String, primary: Boolean, onClick: () -> Unit): MaterialButton {
