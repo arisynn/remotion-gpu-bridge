@@ -141,6 +141,7 @@ class BridgeModelsTest {
     @Test
     fun outputPublisher_sanitizesUnsafeFilenames() {
         assertEquals("hello_world.mp4", RenderOutputPublisher.sanitizeFilename("../dir/hello world"))
-        assertEquals("clip-01.mp4", RenderOutputPublisher.sanitizeFilename("clip-01.MP4"))
+        assertEquals("clip-01.MP4", RenderOutputPublisher.sanitizeFilename("clip-01.MP4"))
+        assertEquals("clip-02.mp4", RenderOutputPublisher.sanitizeFilename("clip-02.mp4"))
     }
 }
