@@ -263,7 +263,7 @@ export class RemotionGpuClient {
     // If already running and background wake requested, return immediately
     if (!foreground && !opts.deepLink) {
       try {
-        const existing = await this.health(1200);
+        const existing = await this.health(1500);
         if (existing && existing.ok !== false) {
           return { alreadyRunning: true, launched: false, health: existing };
         }
@@ -305,7 +305,7 @@ export class RemotionGpuClient {
     const deadline = Date.now() + Math.max(1, waitSec) * 1000;
     while (Date.now() < deadline) {
       try {
-        const health = await this.health(1200);
+        const health = await this.health(1500);
         if (health && health.ok !== false) {
           return { alreadyRunning: false, launched: true, health };
         }

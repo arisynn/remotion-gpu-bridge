@@ -19,6 +19,7 @@ import android.view.Menu
 import android.view.View
 import android.view.ViewGroup
 import android.view.inputmethod.EditorInfo
+import android.webkit.RenderProcessGoneDetail
 import android.webkit.WebChromeClient
 import android.webkit.WebSettings
 import android.webkit.WebView
@@ -28,9 +29,12 @@ import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
+import androidx.activity.OnBackPressedCallback
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
+import androidx.core.graphics.Insets
+import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
@@ -38,6 +42,7 @@ import com.google.android.material.bottomnavigation.BottomNavigationView
 import com.google.android.material.button.MaterialButton
 import com.google.android.material.card.MaterialCardView
 import com.google.android.material.progressindicator.LinearProgressIndicator
+import com.remotion.gpubridge.BuildConfig
 import com.remotion.gpubridge.device.HardwareProbe
 import com.remotion.gpubridge.model.DeviceInfoResponse
 import com.remotion.gpubridge.model.JobStatus
@@ -55,6 +60,7 @@ class MainActivity : AppCompatActivity() {
 
     private val uiScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
+    private lateinit var rootLayout: LinearLayout
     private lateinit var bottomNav: BottomNavigationView
     private lateinit var previewTabView: View
     private lateinit var monitorTabView: View
@@ -62,11 +68,14 @@ class MainActivity : AppCompatActivity() {
 
     // Tab 0: Live Preview
     private lateinit var previewTopBar: LinearLayout
+    private lateinit var previewTopDivider: View
     private lateinit var previewUrlInput: EditText
     private lateinit var previewWebView: WebView
     private lateinit var exitFullscreenBtn: MaterialButton
     private var isPreviewFullscreen = false
     private var lastLoadedPreviewUrl: String? = null
+    private var lastSystemInsets: Insets = Insets.NONE
+    private var isSwitchingTab = false
 
     // Tab 1: GPU Render Monitor
     private lateinit var monitorStateBadge: TextView
@@ -93,16 +102,45 @@ class MainActivity : AppCompatActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
 
+        WindowCompat.setDecorFitsSystemWindows(window, false)
+        @Suppress("DEPRECATION")
         window.statusBarColor = COLOR_BG
+        @Suppress("DEPRECATION")
         window.navigationBarColor = COLOR_BG
+        try {
+            WindowInsetsControllerCompat(window, window.decorView).apply {
+                isAppearanceLightStatusBars = false
+                isAppearanceLightNavigationBars = false
+            }
+        } catch (_: Throwable) {
+            // Ignore on older OEM devices
+        }
 
         requestNotificationPermissionIfNeeded()
         buildUi()
+        registerBackNavigation()
         observeStateFlows()
         loadHardwareProbeInfo()
 
         RenderBridgeService.start(this)
         handleIncomingIntent(intent, isInitialCreate = true)
+    }
+
+    private fun registerBackNavigation() {
+        onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
+            override fun handleOnBackPressed() {
+                if (isPreviewFullscreen) {
+                    setPreviewFullscreen(false)
+                    return
+                }
+                if (activeTab == TAB_PREVIEW && ::previewWebView.isInitialized && previewWebView.canGoBack()) {
+                    previewWebView.goBack()
+                    return
+                }
+                isEnabled = false
+                onBackPressedDispatcher.onBackPressed()
+            }
+        })
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -113,22 +151,29 @@ class MainActivity : AppCompatActivity() {
 
     override fun onResume() {
         super.onResume()
-        previewWebView.onResume()
+        if (::previewWebView.isInitialized) {
+            previewWebView.onResume()
+        }
         updateBatteryButtonLabel()
     }
 
     override fun onPause() {
-        previewWebView.onPause()
+        if (::previewWebView.isInitialized) {
+            previewWebView.onPause()
+        }
         super.onPause()
     }
 
     override fun onDestroy() {
         uiScope.cancel()
-        try {
-            previewWebView.stopLoading()
-            previewWebView.destroy()
-        } catch (_: Throwable) {
-            // Ignore cleanup errors
+        if (::previewWebView.isInitialized) {
+            try {
+                previewWebView.stopLoading()
+                (previewWebView.parent as? ViewGroup)?.removeView(previewWebView)
+                previewWebView.destroy()
+            } catch (_: Throwable) {
+                // Ignore cleanup errors
+            }
         }
         super.onDestroy()
     }
@@ -142,6 +187,7 @@ class MainActivity : AppCompatActivity() {
                 ViewGroup.LayoutParams.MATCH_PARENT
             )
         }
+        rootLayout = root
 
         val contentFrame = FrameLayout(this).apply {
             layoutParams = LinearLayout.LayoutParams(
@@ -173,7 +219,9 @@ class MainActivity : AppCompatActivity() {
                 .setIcon(android.R.drawable.ic_menu_info_details)
 
             setOnItemSelectedListener { item ->
-                switchTab(item.itemId)
+                if (!isSwitchingTab) {
+                    switchTab(item.itemId, syncNav = false)
+                }
                 true
             }
         }
@@ -185,8 +233,24 @@ class MainActivity : AppCompatActivity() {
             )
         )
 
+        ViewCompat.setOnApplyWindowInsetsListener(root) { _, windowInsets ->
+            val bars = windowInsets.getInsets(
+                WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout()
+            )
+            val ime = windowInsets.getInsets(WindowInsetsCompat.Type.ime())
+            lastSystemInsets = Insets.of(
+                bars.left,
+                bars.top,
+                bars.right,
+                maxOf(bars.bottom, ime.bottom)
+            )
+            applyRootInsets()
+            WindowInsetsCompat.CONSUMED
+        }
+
         setContentView(root)
-        switchTab(TAB_PREVIEW)
+        ViewCompat.requestApplyInsets(root)
+        switchTab(TAB_PREVIEW, syncNav = true)
     }
 
     @SuppressLint("SetJavaScriptEnabled")
@@ -210,7 +274,7 @@ class MainActivity : AppCompatActivity() {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             setBackgroundColor(COLOR_SURFACE)
-            setPadding(dp(12), dp(10), dp(12), dp(10))
+            setPadding(dp(8), dp(5), dp(8), dp(5))
         }
 
         previewUrlInput = EditText(this).apply {
@@ -218,12 +282,16 @@ class MainActivity : AppCompatActivity() {
             hint = "http://127.0.0.1:3000"
             setTextColor(COLOR_TEXT_PRIMARY)
             setHintTextColor(COLOR_TEXT_MUTED)
-            textSize = 13.5f
+            textSize = 12.5f
+            gravity = Gravity.CENTER_VERTICAL
+            includeFontPadding = false
+            minHeight = 0
+            minimumHeight = 0
             isSingleLine = true
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI
             imeOptions = EditorInfo.IME_ACTION_GO
-            background = roundedDrawable(COLOR_SURFACE_VARIANT, dp(10), COLOR_BORDER, dp(1))
-            setPadding(dp(12), dp(8), dp(12), dp(8))
+            background = roundedDrawable(COLOR_SURFACE_VARIANT, dp(8), COLOR_BORDER, dp(1))
+            setPadding(dp(10), 0, dp(10), 0)
             setOnEditorActionListener { _, actionId, _ ->
                 if (actionId == EditorInfo.IME_ACTION_GO || actionId == EditorInfo.IME_ACTION_DONE) {
                     loadPreviewUrl(text.toString())
@@ -244,20 +312,24 @@ class MainActivity : AppCompatActivity() {
 
         previewTopBar.addView(
             previewUrlInput,
-            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
-                marginEnd = dp(8)
-            }
-        )
-        previewTopBar.addView(
-            reloadBtn,
-            LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+            LinearLayout.LayoutParams(0, dp(34), 1f).apply {
                 marginEnd = dp(6)
             }
         )
         previewTopBar.addView(
-            fullscreenBtn,
-            LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+            reloadBtn,
+            LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(34)).apply {
+                marginEnd = dp(5)
+            }
         )
+        previewTopBar.addView(
+            fullscreenBtn,
+            LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, dp(34))
+        )
+
+        previewTopDivider = View(this).apply {
+            setBackgroundColor(COLOR_BORDER)
+        }
 
         previewWebView = WebView(this).apply {
             setBackgroundColor(Color.BLACK)
@@ -276,9 +348,19 @@ class MainActivity : AppCompatActivity() {
             webViewClient = object : WebViewClient() {
                 override fun onPageFinished(view: WebView?, url: String?) {
                     super.onPageFinished(view, url)
-                    if (!url.isNullOrBlank()) {
+                    if (!isFinishing && !isDestroyed && !url.isNullOrBlank() &&
+                        !url.startsWith("data:") && !previewUrlInput.hasFocus()
+                    ) {
                         previewUrlInput.setText(url)
                     }
+                }
+
+                override fun onRenderProcessGone(
+                    view: WebView?,
+                    detail: RenderProcessGoneDetail?
+                ): Boolean {
+                    JobManager.appendLog("Preview WebView renderer exited; recovering cleanly")
+                    return true
                 }
             }
         }
@@ -288,6 +370,13 @@ class MainActivity : AppCompatActivity() {
             LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT
+            )
+        )
+        column.addView(
+            previewTopDivider,
+            LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                dp(1).coerceAtLeast(1)
             )
         )
         column.addView(
@@ -621,7 +710,7 @@ class MainActivity : AppCompatActivity() {
         creditsBody.addView(creditsEyebrow)
 
         val creditsTitle = TextView(this).apply {
-            text = "Remotion GPU Bridge v1.0.0"
+            text = "Remotion GPU Bridge v${BuildConfig.VERSION_NAME}"
             setTextColor(COLOR_TEXT_PRIMARY)
             textSize = 20f
             typeface = Typeface.DEFAULT_BOLD
@@ -772,14 +861,18 @@ class MainActivity : AppCompatActivity() {
         monitorPctText.text = String.format(Locale.US, "%.1f%%", status.pct.coerceIn(0.0, 100.0))
 
         val isIndeterminate = status.state == "preparing" || status.state == "finalizing"
-        if (monitorProgressBar.isIndeterminate != isIndeterminate) {
-            val prevVisibility = monitorProgressBar.visibility
-            monitorProgressBar.visibility = View.INVISIBLE
-            monitorProgressBar.isIndeterminate = isIndeterminate
-            monitorProgressBar.visibility = prevVisibility
-        }
-        if (!isIndeterminate) {
-            monitorProgressBar.setProgressCompat((status.pct * 10.0).toInt().coerceIn(0, 1000), true)
+        try {
+            if (monitorProgressBar.isIndeterminate != isIndeterminate) {
+                val prevVisibility = monitorProgressBar.visibility
+                monitorProgressBar.visibility = View.INVISIBLE
+                monitorProgressBar.isIndeterminate = isIndeterminate
+                monitorProgressBar.visibility = prevVisibility
+            }
+            if (!isIndeterminate) {
+                monitorProgressBar.setProgressCompat((status.pct * 10.0).toInt().coerceIn(0, 1000), true)
+            }
+        } catch (_: Throwable) {
+            // Ignore transient indicator mode switch glitches
         }
 
         val doneFrames = if (status.totalFrames > 0 && status.state != "idle") {
@@ -806,11 +899,15 @@ class MainActivity : AppCompatActivity() {
 
     private fun loadHardwareProbeInfo() {
         uiScope.launch {
-            val (info, thermal) = withContext(Dispatchers.IO) {
-                HardwareProbe.probe(applicationContext) to
-                    HardwareProbe.getThermalStatusName(applicationContext)
+            try {
+                val (info, thermal) = withContext(Dispatchers.IO) {
+                    HardwareProbe.probe(applicationContext) to
+                        HardwareProbe.getThermalStatusName(applicationContext)
+                }
+                hardwareSummaryText.text = formatHardwareInfo(info, thermal)
+            } catch (t: Throwable) {
+                hardwareSummaryText.text = "Hardware probe deferred (${t.message ?: "unavailable"})"
             }
-            hardwareSummaryText.text = formatHardwareInfo(info, thermal)
         }
     }
 
@@ -895,17 +992,23 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun switchTab(tabIndex: Int) {
-        activeTab = tabIndex
-        previewTabView.visibility = if (tabIndex == TAB_PREVIEW) View.VISIBLE else View.GONE
-        monitorTabView.visibility = if (tabIndex == TAB_MONITOR) View.VISIBLE else View.GONE
-        bridgeTabView.visibility = if (tabIndex == TAB_BRIDGE) View.VISIBLE else View.GONE
+    private fun switchTab(tabIndex: Int, syncNav: Boolean = true) {
+        if (isSwitchingTab) return
+        isSwitchingTab = true
+        try {
+            activeTab = tabIndex
+            previewTabView.visibility = if (tabIndex == TAB_PREVIEW) View.VISIBLE else View.GONE
+            monitorTabView.visibility = if (tabIndex == TAB_MONITOR) View.VISIBLE else View.GONE
+            bridgeTabView.visibility = if (tabIndex == TAB_BRIDGE) View.VISIBLE else View.GONE
 
-        if (bottomNav.selectedItemId != tabIndex) {
-            bottomNav.selectedItemId = tabIndex
-        }
-        if (tabIndex != TAB_PREVIEW && isPreviewFullscreen) {
-            setPreviewFullscreen(false)
+            if (syncNav && bottomNav.selectedItemId != tabIndex) {
+                bottomNav.selectedItemId = tabIndex
+            }
+            if (tabIndex != TAB_PREVIEW && isPreviewFullscreen) {
+                setPreviewFullscreen(false)
+            }
+        } finally {
+            isSwitchingTab = false
         }
     }
 
@@ -918,24 +1021,58 @@ class MainActivity : AppCompatActivity() {
         }
         lastLoadedPreviewUrl = finalUrl
         previewUrlInput.setText(finalUrl)
-        previewWebView.loadUrl(finalUrl)
+        try {
+            if (::previewWebView.isInitialized) {
+                previewWebView.loadUrl(finalUrl)
+            }
+        } catch (t: Throwable) {
+            JobManager.appendLog("Unable to load preview URL $finalUrl: ${t.message}")
+        }
     }
 
     private fun setPreviewFullscreen(fullscreen: Boolean) {
         isPreviewFullscreen = fullscreen
         previewTopBar.visibility = if (fullscreen) View.GONE else View.VISIBLE
+        if (::previewTopDivider.isInitialized) {
+            previewTopDivider.visibility = if (fullscreen) View.GONE else View.VISIBLE
+        }
         bottomNav.visibility = if (fullscreen) View.GONE else View.VISIBLE
         exitFullscreenBtn.visibility = if (fullscreen) View.VISIBLE else View.GONE
+        applyRootInsets()
 
-        val controller = WindowInsetsControllerCompat(window, window.decorView)
-        if (fullscreen) {
-            WindowCompat.setDecorFitsSystemWindows(window, false)
-            controller.hide(WindowInsetsCompat.Type.systemBars())
-            controller.systemBarsBehavior =
-                WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+        try {
+            val controller = WindowInsetsControllerCompat(window, window.decorView)
+            if (fullscreen) {
+                controller.hide(WindowInsetsCompat.Type.systemBars())
+                controller.systemBarsBehavior =
+                    WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+            } else {
+                controller.show(WindowInsetsCompat.Type.systemBars())
+            }
+        } catch (_: Throwable) {
+            // Ignore WindowInsetsController quirks on older devices
+        }
+    }
+
+    private fun applyRootInsets() {
+        if (!::rootLayout.isInitialized) return
+        if (isPreviewFullscreen) {
+            rootLayout.setPadding(0, 0, 0, 0)
+            if (::exitFullscreenBtn.isInitialized) {
+                val lp = exitFullscreenBtn.layoutParams as? FrameLayout.LayoutParams
+                if (lp != null) {
+                    lp.topMargin = maxOf(dp(14), lastSystemInsets.top + dp(8))
+                    lp.marginEnd = maxOf(dp(14), lastSystemInsets.right + dp(10))
+                    exitFullscreenBtn.layoutParams = lp
+                }
+            }
         } else {
-            WindowCompat.setDecorFitsSystemWindows(window, true)
-            controller.show(WindowInsetsCompat.Type.systemBars())
+            rootLayout.setPadding(
+                lastSystemInsets.left,
+                lastSystemInsets.top,
+                lastSystemInsets.right,
+                lastSystemInsets.bottom
+            )
         }
     }
 
@@ -1040,15 +1177,15 @@ class MainActivity : AppCompatActivity() {
         return MaterialButton(this).apply {
             text = label
             isAllCaps = false
-            textSize = 12.5f
+            textSize = 12f
             minWidth = 0
             minimumWidth = 0
-            minHeight = dp(38)
-            minimumHeight = dp(38)
+            minHeight = 0
+            minimumHeight = 0
             insetTop = 0
             insetBottom = 0
-            cornerRadius = dp(10)
-            setPadding(dp(12), dp(6), dp(12), dp(6))
+            cornerRadius = dp(8)
+            setPadding(dp(10), 0, dp(10), 0)
             if (primary) {
                 setTextColor(COLOR_BG)
                 backgroundTintList = ColorStateList.valueOf(COLOR_PRIMARY)

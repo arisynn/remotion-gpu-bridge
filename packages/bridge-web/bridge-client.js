@@ -175,14 +175,90 @@
     }
   }
 
+  async function mountNativeCompositionIfNeeded(timeoutMs = 15000) {
+    if (typeof window.remotion_setFrame === "function" || state.playerRef) {
+      return true;
+    }
+
+    // Wait for bundle.js to register Remotion's setBundleMode + calculateComposition
+    const start = performance.now();
+    while (performance.now() - start < timeoutMs) {
+      if (state.disposed) return false;
+      if (
+        typeof window.remotion_setFrame === "function" ||
+        state.playerRef ||
+        (typeof window.remotion_setBundleMode === "function" &&
+          typeof window.remotion_calculateComposition === "function")
+      ) {
+        break;
+      }
+      await sleep(15);
+    }
+
+    if (
+      typeof window.remotion_setBundleMode === "function" &&
+      typeof window.remotion_calculateComposition === "function" &&
+      typeof window.remotion_setFrame !== "function"
+    ) {
+      // Step 1: Mount <Root /> in evaluation mode so CompositionManager collects <Composition>s
+      window.remotion_setBundleMode({ type: "evaluation" });
+      await waitForDelayRenderHandles(performance.now() + 8000);
+      await nextRaf();
+
+      const names =
+        typeof window.remotion_getCompositionNames === "function"
+          ? window.remotion_getCompositionNames()
+          : [];
+      const targetCompId =
+        state.compositionId ||
+        window.remotion_compositionId ||
+        (names.length > 0 ? names[0] : null);
+
+      if (targetCompId) {
+        state.compositionId = targetCompId;
+        window.remotion_compositionId = targetCompId;
+        const meta = await window.remotion_calculateComposition(targetCompId);
+        if (meta) {
+          state.width = Number(meta.width) || state.width;
+          state.height = Number(meta.height) || state.height;
+          state.fps = Number(meta.fps) || state.fps;
+          state.totalFrames = Number(meta.durationInFrames) || state.totalFrames;
+
+          // Step 2: Mount the target composition cleanly in native render mode!
+          window.remotion_setBundleMode({
+            type: "composition",
+            compositionName: targetCompId,
+            compositionDurationInFrames: meta.durationInFrames,
+            compositionFps: meta.fps,
+            compositionHeight: meta.height,
+            compositionWidth: meta.width,
+            compositionDefaultCodec: meta.defaultCodec ?? null,
+            compositionDefaultOutName: meta.defaultOutName ?? null,
+            compositionDefaultVideoImageFormat: meta.defaultVideoImageFormat ?? null,
+            compositionDefaultPixelFormat: meta.defaultPixelFormat ?? null,
+            compositionDefaultProResProfile: meta.defaultProResProfile ?? null,
+            compositionDefaultSampleRate: meta.defaultSampleRate ?? null,
+            serializedResolvedPropsWithSchema:
+              meta.serializedResolvedPropsWithCustomSchema || "{}",
+          });
+          await waitForDelayRenderHandles(performance.now() + 8000);
+          await nextRaf();
+        }
+      }
+    }
+
+    return true;
+  }
+
   async function waitForRemotionRuntime(timeoutMs = 15000) {
+    await mountNativeCompositionIfNeeded(timeoutMs);
     const start = performance.now();
     while (performance.now() - start < timeoutMs) {
       if (state.disposed) return false;
       if (typeof window.remotion_setFrame === "function" || state.playerRef) {
         return true;
       }
-      await sleep(25);
+      await sleep(15);
     }
     return typeof window.remotion_setFrame === "function" || Boolean(state.playerRef);
   }
@@ -316,6 +392,9 @@
     const compId = state.compositionId || window.remotion_compositionId || undefined;
 
     if (typeof window.remotion_setFrame === "function") {
+      if (typeof window.remotion_setMediaEnabled === "function") {
+        window.remotion_setMediaEnabled(true, state.mode === "preview");
+      }
       // Remotion headless accepts (frame, compositionId, ...); extra args are ignored by 1-arg versions
       window.remotion_setFrame(frameIndex, compId, 0);
       return "native";
@@ -393,11 +472,12 @@
   function setInputProps(props) {
     const next = props && typeof props === "object" ? props : {};
     state.inputProps = next;
-    window.remotion_inputProps = next;
     try {
-      window.remotion_inputPropsSerialized = JSON.stringify(next);
+      const serialized = JSON.stringify(next);
+      window.remotion_inputProps = serialized;
+      window.remotion_inputPropsSerialized = serialized;
     } catch {
-      // Ignore circular structures
+      window.remotion_inputProps = "{}";
     }
     for (const listener of state.inputPropsListeners) {
       try {
@@ -440,8 +520,8 @@
     // 6. Flush WebGL pipelines for @remotion/three and custom shaders
     const webglFlushed = flushWebGl();
 
-    // 7. Double rAF to guarantee paint & compositor surface commit
-    await doubleRaf();
+    // 7. Commit frame via rAF (Android VirtualDisplay postVisualStateCallback + Choreographer handles final swap)
+    await nextRaf();
 
     const stats = {
       frame: targetFrame,

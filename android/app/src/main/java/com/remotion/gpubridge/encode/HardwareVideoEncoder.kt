@@ -333,11 +333,26 @@ class HardwareVideoEncoder(
         val matching = list.filter { info ->
             info.isEncoder && info.supportedTypes.any { it.equals(mime, ignoreCase = true) }
         }
-        return matching.firstOrNull { HardwareProbe.isHardwareAcceleratedEncoder(it) }
-            ?: matching.firstOrNull()
+        return matching.maxByOrNull { info ->
+            rankEncoderCandidate(info.name, HardwareProbe.isHardwareAcceleratedEncoder(info))
+        }
     }
 
     companion object {
         private const val TAG = "HardwareVideoEncoder"
+        private val SPECIALIZED_ENCODER_SUFFIXES = listOf(".cq", ".hdr", ".secure", ".low_latency", ".dv")
+
+        /**
+         * Ranks MediaCodec encoder candidates so general-purpose hardware Codec2 (`c2.`) encoders
+         * beat legacy `OMX.` encoders, specialized `.cq`/`.hdr` variants, and software fallbacks.
+         */
+        internal fun rankEncoderCandidate(name: String, isHardware: Boolean): Int {
+            val lower = name.lowercase()
+            var score = 0
+            if (isHardware) score += 1000
+            if (SPECIALIZED_ENCODER_SUFFIXES.none { suffix -> lower.contains(suffix) }) score += 100
+            if (lower.startsWith("c2.")) score += 10
+            return score
+        }
     }
 }

@@ -432,7 +432,7 @@ class LocalHttpServer(
         private const val TAG = "LocalHttpServer"
         private const val LOOPBACK_HOST = "127.0.0.1"
         private const val MIME_JSON = "application/json; charset=utf-8"
-        private const val VERSION = "1.0.0"
+        private const val VERSION = "1.0.1"
         private const val PROTOCOL_VERSION = "1.0"
     }
 }

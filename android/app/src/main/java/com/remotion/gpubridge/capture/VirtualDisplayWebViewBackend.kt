@@ -598,6 +598,6 @@ class VirtualDisplayWebViewBackend(
 
     companion object {
         private const val TAG = "VirtualDisplayBackend"
-        private const val STATIC_FRAME_GRACE_MS = 50L
+        private const val STATIC_FRAME_GRACE_MS = 18L
     }
 }

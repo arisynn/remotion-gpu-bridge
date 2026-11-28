@@ -174,6 +174,8 @@ async function monitorJobUntilDone(client, jobId, onProgress) {
   const abortController = new AbortController();
   let finalStatus = null;
   let lastProgress = null;
+  let seenNonIdle = false;
+  let idleResetCount = 0;
 
   const isTerminal = (st) =>
     st && (st.state === "completed" || st.state === "failed" || st.state === "cancelled");
@@ -181,6 +183,21 @@ async function monitorJobUntilDone(client, jobId, onProgress) {
   const handleUpdate = (raw) => {
     const norm = normalizeJobStatus(raw);
     if (jobId && norm.jobId && norm.jobId !== jobId) return;
+    if (norm.state && norm.state !== "idle") {
+      seenNonIdle = true;
+      idleResetCount = 0;
+    } else if (seenNonIdle && norm.state === "idle") {
+      idleResetCount += 1;
+      if (idleResetCount >= 3) {
+        finalStatus = {
+          ...norm,
+          state: "failed",
+          error: "APK render state reset to idle unexpectedly (service restarted or frozen by OS).",
+        };
+        abortController.abort();
+        return;
+      }
+    }
     lastProgress = norm;
     onProgress(norm);
     if (isTerminal(norm)) {
@@ -275,11 +292,16 @@ export async function executeGpuRender(client, opts) {
     }
   };
 
-  // 1. Ensure APK is awake & healthy
-  const reachable = await client.isReachable(1200);
+  // 1. Ensure APK is awake & healthy (auto-fallback to foreground wake if OEM freezer blocks background)
+  const reachable = await client.isReachable(3000);
   if (!reachable) {
     log("Android APK not reachable on loopback; waking via deep link...");
-    await client.launchAndWait({ foreground: false, waitSec: 12 });
+    try {
+      await client.launchAndWait({ foreground: false, waitSec: 5 });
+    } catch {
+      log("Background wake timed out (likely OEM battery restriction); waking APK in foreground...");
+      await client.launchAndWait({ foreground: true, waitSec: 12 });
+    }
   }
   log(`Connected to Remotion GPU Bridge (${client.baseUrl})`);
 

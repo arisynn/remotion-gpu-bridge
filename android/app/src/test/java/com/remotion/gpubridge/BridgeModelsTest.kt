@@ -1,9 +1,11 @@
 package com.remotion.gpubridge
 
+import com.remotion.gpubridge.encode.HardwareVideoEncoder
 import com.remotion.gpubridge.model.BridgeJson
 import com.remotion.gpubridge.model.JobStatus
 import com.remotion.gpubridge.model.PreviewRequest
 import com.remotion.gpubridge.model.RenderRequest
+import com.remotion.gpubridge.storage.RenderOutputPublisher
 import kotlinx.serialization.encodeToString
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -119,5 +121,26 @@ class BridgeModelsTest {
             assertTrue("PTS must be strictly increasing at frame $i", cur > prev)
             prev = cur
         }
+    }
+
+    @Test
+    fun encoderRanking_prefersGeneralHardwareCodec2OverOmaxAndSpecialized() {
+        val candidates = listOf(
+            "c2.android.avc.encoder" to false,
+            "OMX.qcom.video.encoder.avc" to true,
+            "c2.qti.avc.encoder.cq" to true,
+            "c2.qti.avc.encoder.hdr" to true,
+            "c2.qti.avc.encoder" to true
+        )
+        val winner = candidates.maxByOrNull { (name, hw) ->
+            HardwareVideoEncoder.rankEncoderCandidate(name, hw)
+        }?.first
+        assertEquals("c2.qti.avc.encoder", winner)
+    }
+
+    @Test
+    fun outputPublisher_sanitizesUnsafeFilenames() {
+        assertEquals("hello_world.mp4", RenderOutputPublisher.sanitizeFilename("../dir/hello world"))
+        assertEquals("clip-01.mp4", RenderOutputPublisher.sanitizeFilename("clip-01.MP4"))
     }
 }

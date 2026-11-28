@@ -162,12 +162,21 @@ class RenderBridgeService : Service() {
         } else {
             0
         }
-        ServiceCompat.startForeground(this, NOTIFICATION_ID, notification, fgType)
+        try {
+            ServiceCompat.startForeground(this, NOTIFICATION_ID, notification, fgType)
+        } catch (t: Throwable) {
+            Log.e(TAG, "startForeground failed: ${t.message}", t)
+            JobManager.appendLog("WARN: Foreground notification start blocked (${t.message})")
+        }
     }
 
     private fun updateNotification(status: JobStatus) {
-        val manager = getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
-        manager.notify(NOTIFICATION_ID, buildNotification(status))
+        try {
+            val manager = getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
+            manager.notify(NOTIFICATION_ID, buildNotification(status))
+        } catch (t: Throwable) {
+            Log.w(TAG, "Unable to update notification: ${t.message}")
+        }
     }
 
     private fun buildNotification(status: JobStatus): Notification {
@@ -253,14 +262,23 @@ class RenderBridgeService : Service() {
                 action = ACTION_START
                 putExtra(EXTRA_PORT, port)
             }
-            ContextCompat.startForegroundService(context, intent)
+            try {
+                ContextCompat.startForegroundService(context, intent)
+            } catch (t: Throwable) {
+                Log.e(TAG, "Unable to start RenderBridgeService: ${t.message}", t)
+                JobManager.appendLog("WARN: Service start blocked (${t.message})")
+            }
         }
 
         fun stop(context: Context) {
-            val intent = Intent(context, RenderBridgeService::class.java).apply {
-                action = ACTION_STOP
+            if (JobManager.isBusy()) {
+                JobManager.cancelActiveJob()
             }
-            context.startService(intent)
+            try {
+                context.stopService(Intent(context, RenderBridgeService::class.java))
+            } catch (t: Throwable) {
+                Log.w(TAG, "Unable to stop RenderBridgeService cleanly: ${t.message}")
+            }
         }
     }
 }

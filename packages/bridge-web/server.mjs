@@ -277,6 +277,7 @@ function inspectBundleIndexHtml(bundleDir) {
   const fallback = {
     styles: [],
     scripts: ['<script defer src="/bundle.js"></script>'],
+    staticFilesJson: "[]",
     rootId: "video-container",
   };
   if (!bundleDir) return fallback;
@@ -292,12 +293,15 @@ function inspectBundleIndexHtml(bundleDir) {
     const scripts = [...html.matchAll(/<script\b[^>]*\bsrc=["'][^"']+["'][^>]*>\s*<\/script>/gi)].map(
       (m) => m[0]
     );
+    const sfMatch = /window\.remotion_staticFiles\s*=\s*(\[[\s\S]*?\]);/m.exec(html);
+    const staticFilesJson = sfMatch ? sfMatch[1] : "[]";
     const hasVideoContainer = /id=["']video-container["']/i.test(html);
     const hasRoot = /id=["']root["']/i.test(html);
 
     return {
       styles,
       scripts: scripts.length > 0 ? scripts : fallback.scripts,
+      staticFilesJson,
       rootId: hasVideoContainer ? "video-container" : hasRoot ? "root" : "video-container",
     };
   } catch {
@@ -320,7 +324,7 @@ function buildRenderBridgeHtml({
   inputProps,
   timeoutPerFrameMs,
 }) {
-  const { styles, scripts, rootId } = inspectBundleIndexHtml(bundleDir);
+  const { styles, scripts, staticFilesJson, rootId } = inspectBundleIndexHtml(bundleDir);
   const isPreview = mode === "preview";
 
   const bridgeConfig = {
@@ -336,14 +340,25 @@ function buildRenderBridgeHtml({
 
   const bootstrapScript = `
     // Native Remotion headless render bootstrap globals (MUST execute before bundle.js)
+    if (window.process === undefined) window.process = {};
+    if (window.process.env === undefined) window.process.env = {};
+    window.process.env.NODE_ENV = "production";
+    window.remotion_isMainTab = true;
+    window.remotion_sampleRate = 48000;
+    window.remotion_logLevel = "info";
+    window.remotion_attempt = 1;
     window.remotion_isStudio = false;
     window.remotion_isPlayer = false;
+    window.remotion_puppeteerTimeout = 30000;
     window.remotion_audioEnabled = ${isPreview ? "true" : "false"};
+    window.remotion_videoEnabled = true;
     window.remotion_initialFrame = 0;
     window.remotion_compositionId = ${safeJsonForScript(bridgeConfig.compositionId)};
-    window.remotion_inputProps = ${safeJsonForScript(bridgeConfig.inputProps)};
-    window.remotion_inputPropsSerialized = ${safeJsonForScript(JSON.stringify(bridgeConfig.inputProps))};
-    window.remotion_staticBase = "/";
+    window.remotion_inputProps = ${safeJsonForScript(JSON.stringify(bridgeConfig.inputProps))};
+    window.remotion_publicPath = "./";
+    window.remotion_staticBase = "/public";
+    window.remotion_publicFolderExists = "/public";
+    window.remotion_staticFiles = ${staticFilesJson};
     window.remotion_numberOfAudioTags = 0;
     window.__REMOTION_GPU_BRIDGE_CONFIG__ = ${safeJsonForScript(bridgeConfig)};
   `.trim();
