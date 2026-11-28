@@ -337,8 +337,10 @@ class MainActivity : AppCompatActivity() {
         }
 
         previewWebView = WebView(this).apply {
-            setBackgroundColor(Color.BLACK)
-            setLayerType(View.LAYER_TYPE_HARDWARE, null)
+            setBackgroundColor(COLOR_BG)
+            // Keep default LAYER_TYPE_NONE so WebView uses native hardware acceleration
+            // directly without a redundant HWUI offscreen FBO (which causes black-tile glitches on Adreno GPUs).
+            setLayerType(View.LAYER_TYPE_NONE, null)
             settings.apply {
                 javaScriptEnabled = true
                 domStorageEnabled = true
@@ -348,6 +350,9 @@ class MainActivity : AppCompatActivity() {
                 loadWithOverviewMode = true
                 mixedContentMode = WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
                 cacheMode = WebSettings.LOAD_DEFAULT
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                    offscreenPreRaster = true
+                }
             }
             webChromeClient = WebChromeClient()
             webViewClient = object : WebViewClient() {

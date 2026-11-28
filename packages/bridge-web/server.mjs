@@ -15,7 +15,7 @@ import fs from "node:fs";
 import path from "node:path";
 import crypto from "node:crypto";
 import { spawn, spawnSync } from "node:child_process";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { DEFAULT_HOST, DEFAULT_BRIDGE_PORT } from "../protocol/index.js";
 
 const __filename = fileURLToPath(import.meta.url);
@@ -217,14 +217,62 @@ export function runRemotionCommand(remotionArgs, opts) {
 }
 
 /**
+ * Bundle directly inside Native Node.js (Termux / Linux / macOS) using `@remotion/bundler`,
+ * bypassing `proot-distro` completely (~2x faster bundling with zero glibc/Chromium dependency).
+ * Returns `{ ok: true }` on success or `{ ok: false, reason }` so caller can fall back cleanly.
+ */
+async function tryNativeNodeBundle({ projectDir, entryRel, bundleDir, log }) {
+  const bundlerEntry = path.join(
+    projectDir,
+    "node_modules",
+    "@remotion",
+    "bundler",
+    "dist",
+    "index.js"
+  );
+  if (!fs.existsSync(bundlerEntry)) {
+    return { ok: false, reason: "@remotion/bundler not found in project node_modules" };
+  }
+
+  try {
+    const mod = await import(pathToFileURL(bundlerEntry).href);
+    const bundleFn = mod.bundle || mod.default?.bundle;
+    if (typeof bundleFn !== "function") {
+      return { ok: false, reason: "@remotion/bundler did not export bundle()" };
+    }
+
+    const entryAbs = path.resolve(projectDir, entryRel);
+    const publicDir = path.join(projectDir, "public");
+    const t0 = Date.now();
+    log(`Bundling natively in Node.js (${entryRel}, zero proot)...`);
+
+    await bundleFn({
+      entryPoint: entryAbs,
+      outDir: bundleDir,
+      publicDir: fs.existsSync(publicDir) ? publicDir : null,
+      onProgress: () => {},
+    });
+
+    const elapsedSec = ((Date.now() - t0) / 1000).toFixed(2);
+    log(`Native Node.js bundle ready in ${elapsedSec}s`);
+    return { ok: true, elapsedSec: Number(elapsedSec) };
+  } catch (err) {
+    return { ok: false, reason: err?.message || String(err) };
+  }
+}
+
+/**
  * Bundle a Remotion project (with hash caching in `.remotion-gpu-cache/`).
+ * Prefers Native Node.js `@remotion/bundler` (no `proot-distro` overhead), falling back
+ * to `remotion-run` / `npx remotion bundle` only when native bundling is unavailable.
  * @param {{
  *   projectDir: string,
  *   entryPoint?: string,
  *   forceRebuild?: boolean,
+ *   preferNative?: boolean,
  *   log?: (msg: string) => void
  * }} opts
- * @returns {Promise<{ bundleDir: string, cached: boolean, entryPoint: string }>}
+ * @returns {Promise<{ bundleDir: string, cached: boolean, entryPoint: string, nativeBundled?: boolean }>}
  */
 export async function ensureRemotionBundle(opts) {
   const projectDir = path.resolve(opts.projectDir);
@@ -244,10 +292,21 @@ export async function ensureRemotionBundle(opts) {
 
   if (!opts.forceRebuild && (fs.existsSync(bundleMarker) || fs.existsSync(bundleJs))) {
     log(`Reusing cached Remotion bundle (${hash})`);
-    return { bundleDir, cached: true, entryPoint: entryRel };
+    return { bundleDir, cached: true, entryPoint: entryRel, nativeBundled: true };
   }
 
   fs.mkdirSync(bundleDir, { recursive: true });
+
+  // 1. Try fast Native Node.js bundling first (avoids proot-distro syscall overhead completely)
+  if (opts.preferNative !== false) {
+    const nativeRes = await tryNativeNodeBundle({ projectDir, entryRel, bundleDir, log });
+    if (nativeRes.ok) {
+      return { bundleDir, cached: false, entryPoint: entryRel, nativeBundled: true };
+    }
+    log(`Native Node.js bundler fallback (${nativeRes.reason}); trying CLI bundle...`);
+  }
+
+  // 2. Fallback to `remotion-run` / `npx remotion bundle`
   log(`Bundling Remotion project (${entryRel}) into ${path.relative(projectDir, bundleDir)}...`);
 
   const useRemotionRun =
@@ -265,7 +324,7 @@ export async function ensureRemotionBundle(opts) {
     );
   }
 
-  return { bundleDir, cached: false, entryPoint: entryRel };
+  return { bundleDir, cached: false, entryPoint: entryRel, nativeBundled: false };
 }
 
 /**
@@ -398,6 +457,319 @@ function buildRenderBridgeHtml({
 <body>
   ${extraContainer}
   ${scripts.join("\n  ")}
+</body>
+</html>`;
+}
+
+/**
+ * Build the ultra-lightweight, glitch-free `/preview-player` page for `remotion-gpu dev`.
+ * Scales the real Remotion composition cleanly to fit the phone viewport without desktop
+ * Remotion Studio chrome, includes Play/Pause, Scrubber, Composition switcher, and
+ * auto-reloads via SSE (`/__gpu_bridge/live-events`) whenever Termux files change.
+ */
+function buildPreviewPlayerHtml({
+  bundleDir,
+  compositionId,
+  width,
+  height,
+  fps,
+  totalFrames,
+  inputProps,
+}) {
+  const { styles, scripts, staticFilesJson, rootId } = inspectBundleIndexHtml(bundleDir);
+  const bridgeConfig = {
+    compositionId: compositionId || null,
+    width: Number(width) || 720,
+    height: Number(height) || 1280,
+    fps: Number(fps) || 60,
+    totalFrames: Number(totalFrames) || 120,
+    mode: "preview",
+    inputProps: inputProps && typeof inputProps === "object" ? inputProps : {},
+    timeoutPerFrameMs: 15000,
+  };
+
+  const bootstrapScript = `
+    if (window.process === undefined) window.process = {};
+    if (window.process.env === undefined) window.process.env = {};
+    window.process.env.NODE_ENV = "production";
+    window.remotion_isMainTab = true;
+    window.remotion_sampleRate = 48000;
+    window.remotion_logLevel = "info";
+    window.remotion_attempt = 1;
+    window.remotion_isStudio = false;
+    window.remotion_isPlayer = false;
+    window.remotion_puppeteerTimeout = 30000;
+    window.remotion_audioEnabled = true;
+    window.remotion_videoEnabled = true;
+    window.remotion_initialFrame = 0;
+    window.remotion_compositionId = ${safeJsonForScript(bridgeConfig.compositionId)};
+    window.remotion_inputProps = ${safeJsonForScript(JSON.stringify(bridgeConfig.inputProps))};
+    window.remotion_publicPath = "./";
+    window.remotion_staticBase = "/public";
+    window.remotion_publicFolderExists = "/public";
+    window.remotion_staticFiles = ${staticFilesJson};
+    window.remotion_numberOfAudioTags = 0;
+    window.__REMOTION_GPU_BRIDGE_CONFIG__ = ${safeJsonForScript(bridgeConfig)};
+  `.trim();
+
+  const extraContainer =
+    rootId === "video-container"
+      ? '<div id="video-container"></div>'
+      : `<div id="${escapeHtmlAttr(rootId)}"></div><div id="video-container"></div>`;
+
+  return `<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>Remotion GPU Live Preview</title>
+  <style>
+    * { box-sizing: border-box; }
+    html, body {
+      margin: 0;
+      padding: 0;
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      background: #0B0A0D;
+      color: #F4EFE8;
+      font-family: system-ui, -apple-system, sans-serif;
+      -webkit-font-smoothing: antialiased;
+    }
+    #stage-wrap {
+      position: fixed;
+      inset: 0 0 68px 0;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      overflow: hidden;
+      background: #0B0A0D;
+    }
+    #stage-scaler {
+      position: relative;
+      transform-origin: center center;
+      background: #000000;
+      border-radius: 10px;
+      overflow: hidden;
+      box-shadow: 0 12px 36px rgba(0, 0, 0, 0.6);
+    }
+    #video-container, #root {
+      position: relative;
+      overflow: hidden;
+    }
+    #hud {
+      position: fixed;
+      left: 0;
+      right: 0;
+      bottom: 0;
+      height: 68px;
+      background: #141218;
+      border-top: 1px solid #2B2635;
+      display: flex;
+      flex-direction: column;
+      justify-content: center;
+      padding: 6px 12px;
+      gap: 5px;
+      z-index: 9999;
+    }
+    .hud-row {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+    }
+    .hud-btn {
+      background: #E8A86B;
+      color: #0B0A0D;
+      border: none;
+      border-radius: 7px;
+      font-weight: 700;
+      font-size: 12px;
+      padding: 5px 11px;
+      cursor: pointer;
+    }
+    .hud-select {
+      background: #1E1B24;
+      color: #F4EFE8;
+      border: 1px solid #2B2635;
+      border-radius: 7px;
+      font-size: 11.5px;
+      padding: 4px 6px;
+      max-width: 155px;
+    }
+    .hud-meta {
+      font-family: ui-monospace, monospace;
+      font-size: 11px;
+      color: #A69C93;
+      margin-left: auto;
+      white-space: nowrap;
+    }
+    .live-dot {
+      width: 7px;
+      height: 7px;
+      border-radius: 50%;
+      background: #5CD68D;
+      flex-shrink: 0;
+    }
+    #scrubber {
+      width: 100%;
+      accent-color: #E8A86B;
+      margin: 0;
+      height: 16px;
+    }
+  </style>
+  ${styles.join("\n  ")}
+  <script>${bootstrapScript}</script>
+  <script src="/__gpu_bridge/bridge-client.js"></script>
+</head>
+<body>
+  <div id="stage-wrap">
+    <div id="stage-scaler">
+      ${extraContainer}
+    </div>
+  </div>
+  <div id="hud">
+    <div class="hud-row">
+      <span id="live-dot" class="live-dot" title="Connected to Termux dev session"></span>
+      <button id="play-btn" class="hud-btn">Play</button>
+      <select id="comp-select" class="hud-select"></select>
+      <span id="frame-label" class="hud-meta">0 / 120 · 60fps</span>
+    </div>
+    <input id="scrubber" type="range" min="0" max="119" value="0" />
+  </div>
+  ${scripts.join("\n  ")}
+  <script>
+    (async function bootCleanPreviewPlayer() {
+      const scaler = document.getElementById("stage-scaler");
+      const wrap = document.getElementById("stage-wrap");
+      const vc = document.getElementById("video-container");
+      const playBtn = document.getElementById("play-btn");
+      const scrubber = document.getElementById("scrubber");
+      const frameLabel = document.getElementById("frame-label");
+      const compSelect = document.getElementById("comp-select");
+      const liveDot = document.getElementById("live-dot");
+
+      let playing = false;
+      let currentFrame = 0;
+      let fps = ${bridgeConfig.fps};
+      let totalFrames = ${bridgeConfig.totalFrames};
+      let compW = ${bridgeConfig.width};
+      let compH = ${bridgeConfig.height};
+      let rafId = 0;
+      let lastTick = 0;
+
+      function fitStage() {
+        const availW = Math.max(100, wrap.clientWidth - 16);
+        const availH = Math.max(100, wrap.clientHeight - 16);
+        const scale = Math.min(availW / compW, availH / compH);
+        scaler.style.width = compW + "px";
+        scaler.style.height = compH + "px";
+        vc.style.width = compW + "px";
+        vc.style.height = compH + "px";
+        scaler.style.transform = "scale(" + scale.toFixed(4) + ")";
+      }
+      window.addEventListener("resize", fitStage);
+
+      function updateHud() {
+        scrubber.max = String(Math.max(0, totalFrames - 1));
+        scrubber.value = String(currentFrame);
+        const sec = (currentFrame / Math.max(1, fps)).toFixed(2);
+        frameLabel.textContent = currentFrame + "/" + totalFrames + " · " + sec + "s";
+        playBtn.textContent = playing ? "Pause" : "Play";
+      }
+
+      async function waitForBridgeInit() {
+        for (let i = 0; i < 300; i++) {
+          const b = window.__REMOTION_GPU_BRIDGE__;
+          if (b && b.getState().initialized) return b;
+          await new Promise((r) => setTimeout(r, 50));
+        }
+        return window.__REMOTION_GPU_BRIDGE__;
+      }
+
+      const bridge = await waitForBridgeInit();
+      const st = bridge ? bridge.getState() : {};
+      compW = st.width || compW;
+      compH = st.height || compH;
+      fps = st.fps || fps;
+      totalFrames = st.totalFrames || totalFrames;
+      fitStage();
+
+      const names = typeof window.remotion_getCompositionNames === "function"
+        ? window.remotion_getCompositionNames()
+        : (st.compositionId ? [st.compositionId] : []);
+      compSelect.innerHTML = "";
+      for (const name of names) {
+        const opt = document.createElement("option");
+        opt.value = name;
+        opt.textContent = name;
+        if (name === st.compositionId) opt.selected = true;
+        compSelect.appendChild(opt);
+      }
+      compSelect.addEventListener("change", () => {
+        const u = new URL(location.href);
+        u.searchParams.set("comp", compSelect.value);
+        location.href = u.toString();
+      });
+
+      function seekImmediate(frame) {
+        currentFrame = Math.max(0, Math.min(totalFrames - 1, Math.floor(frame)));
+        const compId = st.compositionId || window.remotion_compositionId;
+        if (typeof window.remotion_setFrame === "function") {
+          window.remotion_setFrame(currentFrame, compId, 0);
+        }
+        updateHud();
+      }
+
+      function tick(now) {
+        if (!playing) return;
+        if (!lastTick) lastTick = now;
+        const deltaMs = now - lastTick;
+        const stepMs = 1000 / Math.max(1, fps);
+        if (deltaMs >= stepMs) {
+          const advance = Math.max(1, Math.floor(deltaMs / stepMs));
+          lastTick = now - (deltaMs % stepMs);
+          seekImmediate((currentFrame + advance) % Math.max(1, totalFrames));
+        }
+        rafId = requestAnimationFrame(tick);
+      }
+
+      playBtn.addEventListener("click", () => {
+        playing = !playing;
+        lastTick = 0;
+        updateHud();
+        if (playing) rafId = requestAnimationFrame(tick);
+        else cancelAnimationFrame(rafId);
+      });
+
+      scrubber.addEventListener("input", () => {
+        playing = false;
+        cancelAnimationFrame(rafId);
+        seekImmediate(Number(scrubber.value));
+      });
+
+      seekImmediate(0);
+      playing = true;
+      updateHud();
+      rafId = requestAnimationFrame(tick);
+
+      // Connect to Termux live-reload SSE stream
+      try {
+        const es = new EventSource("/__gpu_bridge/live-events");
+        es.addEventListener("reload", () => {
+          liveDot.style.background = "#E8A86B";
+          location.reload();
+        });
+        es.onerror = () => {
+          liveDot.style.background = "#E06C75";
+        };
+        es.onopen = () => {
+          liveDot.style.background = "#5CD68D";
+        };
+      } catch {
+        // Ignore if EventSource unavailable
+      }
+    })();
+  </script>
 </body>
 </html>`;
 }
@@ -543,10 +915,11 @@ async function proxyToUpstream(req, res, proxyTarget, injectBridge) {
 export async function startBridgeServer(options = {}) {
   const host = options.host || DEFAULT_HOST;
   const requestedPort = options.port ?? DEFAULT_BRIDGE_PORT;
-  const bundleDir = options.bundleDir ? path.resolve(options.bundleDir) : null;
+  let bundleDir = options.bundleDir ? path.resolve(options.bundleDir) : null;
   const publicDir = options.publicDir ? path.resolve(options.publicDir) : null;
   const proxyTarget = options.proxyTarget || null;
   const defaults = options.defaults || {};
+  const liveClients = new Set();
 
   const server = http.createServer(async (req, res) => {
     try {
@@ -560,6 +933,7 @@ export async function startBridgeServer(options = {}) {
           bundleDir,
           publicDir,
           proxyTarget,
+          liveClients: liveClients.size,
         });
         res.writeHead(200, {
           "Content-Type": "application/json; charset=utf-8",
@@ -569,8 +943,51 @@ export async function startBridgeServer(options = {}) {
         return;
       }
 
+      if (pathname === "/__gpu_bridge/live-events") {
+        res.writeHead(200, {
+          "Content-Type": "text/event-stream; charset=utf-8",
+          "Cache-Control": "no-cache",
+          Connection: "keep-alive",
+        });
+        res.write(`event: connected\ndata: ${JSON.stringify({ ok: true, ts: Date.now() })}\n\n`);
+        liveClients.add(res);
+        req.on("close", () => {
+          liveClients.delete(res);
+        });
+        return;
+      }
+
       if (pathname === "/__gpu_bridge/bridge-client.js") {
         serveStaticFile(req, res, BRIDGE_CLIENT_PATH);
+        return;
+      }
+
+      if (pathname === "/preview-player" || pathname === "/preview-player.html") {
+        let inputProps = defaults.inputProps || {};
+        const propsParam = reqUrl.searchParams.get("props");
+        if (propsParam) {
+          try {
+            inputProps = JSON.parse(propsParam);
+          } catch {
+            // Keep default inputProps
+          }
+        }
+        const html = buildPreviewPlayerHtml({
+          bundleDir,
+          compositionId: reqUrl.searchParams.get("comp") || defaults.compositionId || "",
+          width: Number(reqUrl.searchParams.get("width")) || defaults.width || 720,
+          height: Number(reqUrl.searchParams.get("height")) || defaults.height || 1280,
+          fps: Number(reqUrl.searchParams.get("fps")) || defaults.fps || 60,
+          totalFrames: Number(reqUrl.searchParams.get("frames")) || defaults.totalFrames || 120,
+          inputProps,
+        });
+        const buf = Buffer.from(html, "utf8");
+        res.writeHead(200, {
+          "Content-Type": "text/html; charset=utf-8",
+          "Content-Length": buf.length,
+          "Cache-Control": "no-store",
+        });
+        res.end(buf);
         return;
       }
 
@@ -685,8 +1102,30 @@ export async function startBridgeServer(options = {}) {
     port: actualPort,
     url: baseUrl,
     bridgeUrl: `${baseUrl}/render-bridge${qs ? `?${qs}` : ""}`,
+    previewUrl: `${baseUrl}/preview-player${qs ? `?${qs}` : ""}`,
+    setBundleDir: (nextDir) => {
+      bundleDir = nextDir ? path.resolve(nextDir) : null;
+    },
+    notifyLiveReload: (payload = {}) => {
+      const msg = `event: reload\ndata: ${JSON.stringify({ ...payload, ts: Date.now() })}\n\n`;
+      for (const clientRes of liveClients) {
+        try {
+          clientRes.write(msg);
+        } catch {
+          liveClients.delete(clientRes);
+        }
+      }
+    },
     close: () =>
       new Promise((resolve) => {
+        for (const clientRes of liveClients) {
+          try {
+            clientRes.end();
+          } catch {
+            // Ignore
+          }
+        }
+        liveClients.clear();
         server.close(() => resolve());
       }),
   };

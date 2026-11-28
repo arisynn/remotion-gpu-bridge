@@ -6,10 +6,11 @@
 
 import { DEFAULT_HOST, DEFAULT_PORT, PROTOCOL_VERSION } from "../../protocol/index.js";
 import { RemotionGpuClient, normalizeJobStatus, sleep } from "../src/client.mjs";
+import { executeDevPreview } from "../src/dev.mjs";
 import { executeGpuRender } from "../src/render.mjs";
 import { runDoctorCheck, startMcpServer } from "../src/mcp.mjs";
 
-const VERSION = "1.0.3";
+const VERSION = "1.0.4";
 
 function printHelp() {
   console.log(`remotion-gpu v${VERSION} — Hardware Android GPU Render & Live Preview CLI for Remotion
@@ -24,6 +25,10 @@ COMMANDS:
 
   launch [--foreground] [--wait <sec>] [--json]
       Wake the Remotion GPU Bridge Android APK via deep link and wait until /health responds.
+
+  dev [--project <dir>] [--comp <id>] [--port 3001] [--no-fullscreen] [--no-open]
+      Native Termux Node.js live-watch preview server (zero proot!). Auto-bundles natively,
+      opens the glitch-free Clean Preview Player in APK, and live-reloads on every file edit.
 
   preview <url> [--title <text>] [--fullscreen] [--no-fullscreen] [--json]
       Auto-wake the APK if needed and open <url> inside its clean Hardware WebView Preview tab.
@@ -91,6 +96,7 @@ function parseArgs(argv) {
           "foreground",
           "fullscreen",
           "no-fullscreen",
+          "no-open",
           "watch",
           "no-cache",
           "quiet",
@@ -353,6 +359,17 @@ async function main() {
       break;
     case "launch":
       await cmdLaunch(client, flags);
+      break;
+    case "dev":
+      await executeDevPreview(client, {
+        projectDir: flags.project,
+        entryPoint: flags.entry,
+        compositionId: flags.comp || positionals[1],
+        port: flags.port ? Number(flags.port) : undefined,
+        fullscreen: flags["no-fullscreen"] ? false : true,
+        openApk: flags["no-open"] ? false : true,
+        noCache: Boolean(flags["no-cache"]),
+      });
       break;
     case "preview":
       await cmdPreview(client, positionals.slice(1), flags);

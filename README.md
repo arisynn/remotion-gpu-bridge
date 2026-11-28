@@ -130,6 +130,7 @@ remotion-gpu render MyComposition out.mp4 \
 | :--- | :--- |
 | `remotion-gpu doctor [--json]` | Checks Node, FFmpeg, `am`, APK `/health`, GPU renderer, and hardware encoders (`/device`). |
 | `remotion-gpu launch [--foreground] [--wait 10]` | Wakes the Android APK via `remotiongpu://wake` deep link and waits until `127.0.0.1:9797/health` responds. |
+| `remotion-gpu dev [--project <dir>] [--comp <id>] [--no-fullscreen]` | **Native Termux Node.js live-watch preview server (zero `proot-distro`!)** — bundles natively (~2x faster), opens the glitch-free Clean Preview Player in APK, and auto-reloads on every `.tsx` edit. |
 | `remotion-gpu preview <url> [--title ...] [--fullscreen]` | Wakes the APK if needed and opens `<url>` inside the clean Hardware WebView Preview tab. |
 | `remotion-gpu render <comp> <out.mp4> [options]` | Bundles/serves `/render-bridge`, extracts audio in parallel, renders frames on Android GPU (`POST /render`), downloads MP4, and muxes audio via FFmpeg. |
 | `remotion-gpu status [--watch] [--json]` | Prints current bridge state and active render job progress (optionally streaming live via SSE). |

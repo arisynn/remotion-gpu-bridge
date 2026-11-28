@@ -50,12 +50,15 @@ remotion-gpu doctor --json
   ```
 - If `remotion-gpu` is not installed yet, instruct the user to install the latest APK from [GitHub Releases](https://github.com/arisynn/remotion-gpu-bridge/releases) and run [scripts/install.sh](./scripts/install.sh).
 
-### Step 2: Live Preview Before Final Render (`preview`)
+### Step 2: Live Preview Before Final Render (`dev` or `preview`)
 
 Let the user inspect layout, typography, framing, and timing on their actual phone screen before committing to a full-length render:
 
 ```bash
-# Open a running Remotion Studio / Vite dev server in the APK Preview tab
+# Recommended (v1.0.4+): Native Termux zero-proot live-watch preview (auto-opens APK & live-reloads on edit!)
+remotion-gpu dev --project ~/remotion-studio --comp HelloMograph
+
+# Or open an already-running Remotion Studio / Vite dev server URL:
 remotion-gpu preview http://127.0.0.1:3000 --title "Live Preview"
 
 # Non-fullscreen mode (keeps the slim 34dp URL bar & tab bar visible)

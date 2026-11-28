@@ -51,7 +51,14 @@ test("bridge-web serves /render-bridge with native Remotion globals and blocks p
     assert.match(clientJs, /onFrameError/);
     assert.match(clientJs, /remotion_setMediaEnabled/);
 
-    // 4. Directory traversal blocked
+    // 4. Clean Preview Player page served with live-reload SSE hook
+    const previewRes = await fetch(started.previewUrl);
+    assert.equal(previewRes.status, 200);
+    const previewHtml = await previewRes.text();
+    assert.match(previewHtml, /EventSource\("\/__gpu_bridge\/live-events"\)/);
+    assert.match(previewHtml, /stage-scaler/);
+
+    // 5. Directory traversal blocked
     const travRes = await fetch(`${started.url}/..%2f..%2fetc%2fpasswd`);
     assert.equal(travRes.status, 404);
   } finally {
