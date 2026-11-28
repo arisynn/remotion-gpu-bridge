@@ -763,8 +763,12 @@ function buildPreviewPlayerHtml({
       const preloadedImageRefs = [];
       async function preloadStaticImages() {
         const list = Array.isArray(window.remotion_staticFiles) ? window.remotion_staticFiles : [];
-        const imgExts = /\.(png|jpe?g|webp|gif|avif|svg)(\?|$)/i;
-        const imgFiles = list.filter((f) => f && typeof f.src === "string" && imgExts.test(f.src));
+        const imgExts = [".png", ".jpg", ".jpeg", ".webp", ".gif", ".avif", ".svg"];
+        const imgFiles = list.filter((f) => {
+          if (!f || typeof f.src !== "string") return false;
+          const clean = f.src.split("?")[0].toLowerCase();
+          return imgExts.some((ext) => clean.endsWith(ext));
+        });
         if (imgFiles.length === 0) return;
 
         let done = 0;
