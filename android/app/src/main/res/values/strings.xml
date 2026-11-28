@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Remotion GPU Bridge</string>
+    <string name="service_channel_name">Remotion GPU Render Bridge</string>
+    <string name="service_channel_description">Keeps the local GPU render server alive while encoding video frames.</string>
+</resources>

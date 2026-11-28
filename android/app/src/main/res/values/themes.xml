@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="Theme.RemotionGpuBridge" parent="Theme.Material3.Dark.NoActionBar">
+        <item name="android:colorBackground">#0B0A0D</item>
+        <item name="colorSurface">#141218</item>
+        <item name="colorSurfaceVariant">#1E1B24</item>
+        <item name="colorPrimary">#E8A86B</item>
+        <item name="colorOnPrimary">#0B0A0D</item>
+        <item name="colorSecondary">#C88850</item>
+        <item name="colorOnSecondary">#0B0A0D</item>
+        <item name="colorOnBackground">#F4EFE8</item>
+        <item name="colorOnSurface">#F4EFE8</item>
+        <item name="android:statusBarColor">#0B0A0D</item>
+        <item name="android:navigationBarColor">#0B0A0D</item>
+    </style>
+</resources>

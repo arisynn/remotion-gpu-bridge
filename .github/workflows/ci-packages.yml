@@ -1,0 +1,59 @@
+name: CI Packages
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+    branches:
+      - main
+  workflow_dispatch:
+
+jobs:
+  verify-packages:
+    name: Verify Node Packages (cli & bridge-web)
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Syntax check JavaScript files
+        shell: bash
+        run: |
+          set -euo pipefail
+          for pkg in packages/cli packages/bridge-web; do
+            if [ ! -d "$pkg" ]; then
+              echo "Skipping missing directory: $pkg"
+              continue
+            fi
+            echo "Checking $pkg..."
+            if [ -f "$pkg/package.json" ]; then
+              node -e "JSON.parse(require('fs').readFileSync('$pkg/package.json', 'utf8')); console.log('Valid JSON: $pkg/package.json');"
+            fi
+            while IFS= read -r -d '' file; do
+              echo "  node --check $file"
+              node --check "$file"
+            done < <(find "$pkg" -maxdepth 4 -not -path '*/node_modules/*' \( -name '*.js' -o -name '*.mjs' -o -name '*.cjs' \) -print0)
+          done
+
+      - name: Run package tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          for pkg in packages/cli packages/bridge-web; do
+            if [ -f "$pkg/package.json" ]; then
+              HAS_TEST=$(node -e "const p=JSON.parse(require('fs').readFileSync('$pkg/package.json','utf8')); console.log(p.scripts && p.scripts.test ? 'yes' : 'no');")
+              if [ "$HAS_TEST" = "yes" ]; then
+                echo "Running tests in $pkg..."
+                (cd "$pkg" && npm test)
+              else
+                echo "No test script defined in $pkg/package.json"
+              fi
+            fi
+          done

@@ -1,0 +1,21 @@
+{
+  "name": "@remotion-gpu-bridge/protocol",
+  "version": "1.0.0",
+  "description": "Shared protocol constants and TypeScript interfaces for Remotion GPU Bridge (Android APK, bridge-web, CLI, and MCP server).",
+  "type": "module",
+  "main": "./index.js",
+  "types": "./index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./index.d.ts",
+      "import": "./index.js"
+    }
+  },
+  "author": "Karisyono (@kryn.yon)",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/arisynn/remotion-gpu-bridge.git",
+    "directory": "packages/protocol"
+  }
+}

@@ -1,0 +1,22 @@
+{
+  "name": "@remotion-gpu-bridge/bridge-web",
+  "version": "1.0.0",
+  "description": "Zero-dependency browser frame-sync client and local Node 20 Remotion /render-bridge HTTP server.",
+  "type": "module",
+  "main": "./server.mjs",
+  "exports": {
+    ".": "./server.mjs",
+    "./server": "./server.mjs",
+    "./bridge-client.js": "./bridge-client.js"
+  },
+  "author": "Karisyono (@kryn.yon)",
+  "license": "MIT",
+  "engines": {
+    "node": ">=20.0.0"
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/arisynn/remotion-gpu-bridge.git",
+    "directory": "packages/bridge-web"
+  }
+}

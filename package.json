@@ -1,0 +1,41 @@
+{
+  "name": "remotion-gpu-bridge",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Hardware Adreno/Mali GPU WebView + MediaCodec H.264/HEVC render worker & live-preview companion for Remotion on Termux/Android and AI coding agents.",
+  "author": "Karisyono (@kryn.yon) <https://instagram.com/kryn.yon>",
+  "license": "MIT",
+  "homepage": "https://github.com/arisynn/remotion-gpu-bridge#readme",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/arisynn/remotion-gpu-bridge.git"
+  },
+  "bugs": {
+    "url": "https://github.com/arisynn/remotion-gpu-bridge/issues"
+  },
+  "keywords": [
+    "remotion",
+    "android",
+    "termux",
+    "gpu",
+    "mediacodec",
+    "adreno",
+    "mali",
+    "video-rendering",
+    "mcp",
+    "ai-agent"
+  ],
+  "engines": {
+    "node": ">=20.0.0"
+  },
+  "workspaces": [
+    "packages/*"
+  ],
+  "scripts": {
+    "cli": "node packages/cli/bin/remotion-gpu.mjs",
+    "mcp": "node packages/cli/bin/remotion-gpu.mjs mcp",
+    "bridge": "node packages/bridge-web/server.mjs",
+    "check": "node --check packages/protocol/index.js && node --check packages/bridge-web/bridge-client.js && node --check packages/bridge-web/server.mjs && node --check packages/cli/bin/remotion-gpu.mjs && node --check packages/cli/src/client.mjs && node --check packages/cli/src/render.mjs && node --check packages/cli/src/mcp.mjs"
+  }
+}

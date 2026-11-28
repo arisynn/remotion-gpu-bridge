@@ -1,0 +1,19 @@
+{
+  "name": "@remotion-gpu-bridge/cli",
+  "version": "1.0.0",
+  "description": "Zero-dependency Termux/Linux CLI and Stdio JSON-RPC 2.0 MCP Server for Remotion GPU Bridge.",
+  "type": "module",
+  "bin": {
+    "remotion-gpu": "./bin/remotion-gpu.mjs"
+  },
+  "author": "Karisyono (@kryn.yon)",
+  "license": "MIT",
+  "engines": {
+    "node": ">=20.0.0"
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/arisynn/remotion-gpu-bridge.git",
+    "directory": "packages/cli"
+  }
+}

@@ -1,0 +1,87 @@
+name: Build Android APK
+
+on:
+  push:
+    branches:
+      - main
+    tags:
+      - 'v*'
+  pull_request:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-apk:
+    name: Build & Test Remotion GPU Bridge APK
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Set up Gradle 8.10.2
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.10.2'
+
+      - name: Run unit tests and assemble APKs
+        working-directory: android
+        run: gradle --no-daemon --stacktrace testDebugUnitTest assembleDebug assembleRelease
+
+      - name: Collect APKs and generate SHA-256 checksums
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+
+          DEBUG_APK=$(find android/app/build/outputs/apk/debug -maxdepth 2 -name '*.apk' | head -n 1)
+          RELEASE_APK=$(find android/app/build/outputs/apk/release -maxdepth 2 -name '*.apk' | head -n 1)
+
+          if [ -z "${DEBUG_APK}" ] || [ ! -f "${DEBUG_APK}" ]; then
+            echo "Error: Debug APK not found"
+            exit 1
+          fi
+
+          if [ -z "${RELEASE_APK}" ] || [ ! -f "${RELEASE_APK}" ]; then
+            echo "Error: Release APK not found"
+            exit 1
+          fi
+
+          cp "${DEBUG_APK}" dist/RemotionGpuBridge-debug.apk
+          cp "${RELEASE_APK}" dist/RemotionGpuBridge-release.apk
+
+          (
+            cd dist
+            sha256sum RemotionGpuBridge-debug.apk RemotionGpuBridge-release.apk > sha256sums.txt
+            cat sha256sums.txt
+          )
+
+      - name: Upload APK artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: remotion-gpu-bridge-apks
+          path: |
+            dist/RemotionGpuBridge-debug.apk
+            dist/RemotionGpuBridge-release.apk
+            dist/sha256sums.txt
+          if-no-files-found: error
+
+      - name: Publish GitHub Release on tag
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          files: |
+            dist/RemotionGpuBridge-debug.apk
+            dist/RemotionGpuBridge-release.apk
+            dist/sha256sums.txt

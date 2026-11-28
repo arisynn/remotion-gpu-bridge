@@ -1,0 +1,32 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+
+    <!-- Film/GPU chip outer frame -->
+    <path
+        android:fillColor="#00000000"
+        android:strokeColor="#E8A86B"
+        android:strokeWidth="3.2"
+        android:pathData="M30,30 L78,30 C80.2,30 82,31.8 82,34 L82,74 C82,76.2 80.2,78 78,78 L30,78 C27.8,78 26,76.2 26,74 L26,34 C26,31.8 27.8,30 30,30 Z" />
+
+    <!-- GPU pins top & bottom -->
+    <path
+        android:fillColor="#00000000"
+        android:strokeColor="#C88850"
+        android:strokeWidth="2.8"
+        android:strokeLineCap="round"
+        android:pathData="M38,22 L38,28 M54,22 L54,28 M70,22 L70,28 M38,80 L38,86 M54,80 L54,86 M70,80 L70,86" />
+
+    <!-- Film sprocket dots left & right -->
+    <path
+        android:fillColor="#E8A86B"
+        android:pathData="M31,37 h4 v5 h-4 z M31,51.5 h4 v5 h-4 z M31,66 h4 v5 h-4 z M73,37 h4 v5 h-4 z M73,51.5 h4 v5 h-4 z M73,66 h4 v5 h-4 z" />
+
+    <!-- Center play triangle -->
+    <path
+        android:fillColor="#F4EFE8"
+        android:pathData="M47,42 L67,54 L47,66 Z" />
+</vector>

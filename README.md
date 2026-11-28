@@ -1,0 +1,220 @@
+# Remotion GPU Bridge
+
+[![License: MIT](https://img.shields.io/badge/License-MIT-22c55e.svg)](./LICENSE)
+[![Android API 26-35](https://img.shields.io/badge/Android-API%2026--35%20(Android%208--15)-3ddc84.svg?logo=android&logoColor=white)](./android)
+[![Build APK](https://github.com/arisynn/remotion-gpu-bridge/actions/workflows/build-apk.yml/badge.svg)](https://github.com/arisynn/remotion-gpu-bridge/actions/workflows/build-apk.yml)
+[![Node.js >= 20](https://img.shields.io/badge/Node.js-%3E%3D20-339933.svg?logo=node.js&logoColor=white)](./packages/cli)
+[![MCP Ready](https://img.shields.io/badge/MCP-Stdio%20JSON--RPC%202.0-8b5cf6.svg)](#ai-agent--mcp-integration)
+
+**Turn any unrooted Android phone's Adreno/Mali GPU + hardware `MediaCodec` H.264/HEVC encoder into a blazing-fast, deterministic 60fps Remotion render worker & live-preview companion — controlled directly from Termux, Linux `proot`, and AI coding agents.**
+
+---
+
+## Why Remotion GPU Bridge?
+
+Running [Remotion](https://remotion.dev) inside **Termux + `proot-distro`** forces Chromium to render every frame on the **CPU via SwiftShader**, then software-encode video via `libx264`. On CSS-heavy compositions (`blur()`, `drop-shadow()`, `mix-blend-mode`, SVG filters, `@remotion/three` WebGL), a 17-second `720x1280 @ 60fps` video can take **20–25 minutes** on CPU — while the flagship **Adreno / Mali GPU** and dedicated **hardware H.264/HEVC silicon** sit completely idle on the same phone.
+
+**Remotion GPU Bridge** unlocks your phone's real hardware pipeline with **zero root**, **zero `MediaProjection` popups**, and **zero telemetry**:
+
+| Metric (`720x1280 @ 60fps`, ~1,000 frames, heavy CSS/blur) | Termux `proot` SwiftShader CPU | Remotion GPU Bridge (Hardware GPU + `MediaCodec`) |
+| :--- | :--- | :--- |
+| **Rendering Backend** | Software SwiftShader (CPU) | Native Android Hardware WebView (Adreno / Mali / Xclipse) |
+| **Video Encoding** | Software `libx264` (CPU) | Hardware `MediaCodec` (`video/avc` / `video/hevc`) via Zero-Copy EGL14 |
+| **Typical Render Time** | ~20–25 minutes | **~30–60 seconds (10x–20x faster)** |
+| **Color & Timing Fidelity** | BT.709 CFR | Exact CFR `eglPresentationTimeANDROID` + BT.709 Limited SDR |
+| **Native `delayRender()`** | Yes | **Yes** (`window.remotion_setFrame` native headless globals) |
+| **Live Preview on Phone** | Browser URL / awkward resize | **1-Command Clean 9:16 Live Preview Tab inside APK** |
+
+---
+
+## Architecture
+
+```mermaid
+flowchart LR
+    subgraph Termux["Termux / Linux proot / AI Agent (Antigravity · Claude · Codex · OpenClaw)"]
+        CLI["remotion-gpu CLI / MCP Server"]
+        BUNDLER["Local Remotion Bridge Server\n127.0.0.1:3001 (/render-bridge)"]
+        AUDIO["Parallel Audio Graph\nremotion render --codec=aac"]
+        MUX["FFmpeg Lossless Mux\n-c:v copy -c:a aac (<0.3s)"]
+    end
+
+    subgraph APK["Android APK: Remotion GPU Bridge (Adreno / Mali GPU)"]
+        FGS["Foreground Service (specialUse)\nLocal HTTP 127.0.0.1:9797"]
+        PREV["Tab 1: Clean 9:16 Live Preview\nHardware WebView"]
+        VD["Tab 2: GPU Render Engine\nVirtualDisplay (160dpi) + Presentation\n+ Hardware WebView (Fallback: PixelCopy)"]
+        EGL["EGL14 + GLES20 Zero-Copy OES\neglPresentationTimeANDROID (CFR 60fps)"]
+        ENC["Hardware MediaCodec H.264 / HEVC\nBT.709 · 14 Mbps · MediaMuxer"]
+        OUT["Downloads/Remotion_Renders\n+ HTTP /artifacts/:jobId Stream"]
+    end
+
+    CLI -- "POST /preview · POST /render · SSE /events" --> FGS
+    FGS --> PREV
+    FGS --> VD
+    VD -- "Loads /render-bridge" --> BUNDLER
+    VD -- "SurfaceTexture OES (Zero-Copy GPU)" --> EGL
+    EGL --> ENC --> OUT
+    OUT -- "Raw Video MP4" --> MUX
+    AUDIO -- "AAC Audio" --> MUX
+    CLI --> AUDIO
+    CLI --> MUX
+```
+
+### Key Engineering Highlights
+- **100% Native Remotion Fidelity:** Injects Remotion's headless render globals (`window.remotion_isStudio = false`, `window.remotion_isPlayer = false`, `window.remotion_setFrame`) *before* `bundle.js` loads, preserving full `delayRender()`, `<Img>`, fonts, CSS animations, SVG, Lottie, and WebGL.
+- **Arbitrary Output Resolution:** App-private `VirtualDisplay` (`160 dpi` so `1 CSS px == 1 output px`) renders exact `720x1280`, `1080x1920`, `1920x1080`, or `4K` independent of the phone's screen size — with automatic `PixelCopy` fallback for strict OEM ROMs.
+- **Zero-Dependency CLI & Bridge:** `packages/cli` and `packages/bridge-web` use pure Node.js 20+ built-ins (`fetch`, `http`, `child_process`, `fs`) with zero `npm install` overhead on Termux.
+- **Strict Loopback Security:** Everything binds to `127.0.0.1` only, validates `Host` headers, works in Airplane Mode, and sends zero telemetry.
+
+---
+
+## 60-Second Quickstart
+
+### 1. Install the Android Companion APK
+Download the latest signed APK from [**GitHub Releases**](https://github.com/arisynn/remotion-gpu-bridge/releases) and tap to install on Android 8–15 (API 26–35). Open the app once and optionally disable battery optimization so background renders stay smooth.
+
+### 2. Install the `remotion-gpu` CLI in Termux
+```bash
+git clone https://github.com/arisynn/remotion-gpu-bridge.git ~/remotion-gpu-bridge
+chmod +x ~/remotion-gpu-bridge/packages/cli/bin/remotion-gpu.mjs
+
+# Install global Termux executable
+cat <<'EOF' > "$PREFIX/bin/remotion-gpu"
+#!/data/data/com.termux/files/usr/bin/bash
+exec node "$HOME/remotion-gpu-bridge/packages/cli/bin/remotion-gpu.mjs" "$@"
+EOF
+chmod +x "$PREFIX/bin/remotion-gpu"
+```
+
+### 3. Verify Hardware & APK Connection
+```bash
+remotion-gpu doctor
+```
+> Checks Node.js, FFmpeg, Android `am`, APK `/health` (`127.0.0.1:9797`), GPU renderer (e.g. `Adreno 750`), and hardware H.264/HEVC `MediaCodec` encoders.
+
+### 4. Open Clean Live Preview on Your Phone
+```bash
+# Preview a running Remotion Studio / Vite dev server
+remotion-gpu preview http://127.0.0.1:3000 --title "My Edit"
+
+# Or auto-wake the APK service directly
+remotion-gpu launch
+```
+
+### 5. Render on Hardware GPU + Lossless Audio Mux
+```bash
+remotion-gpu render MyComposition out.mp4 \
+  --project ~/remotion-studio \
+  --width 720 --height 1280 \
+  --fps 60 --frames 300 \
+  --codec h264 --bitrate 14M \
+  --audio auto
+```
+
+> **Panduan Cepat Bahasa Indonesia:**
+> 1. Unduh & instal APK **Remotion GPU Bridge** dari [GitHub Releases](https://github.com/arisynn/remotion-gpu-bridge/releases).
+> 2. Clone repo ini di Termux lalu pasang perintah `remotion-gpu` ke `$PREFIX/bin/remotion-gpu` (tidak perlu `npm install`!).
+> 3. Jalankan `remotion-gpu doctor` untuk memastikan koneksi ke APK (`127.0.0.1:9797`), GPU Adreno/Mali, dan encoder hardware aktif.
+> 4. Gunakan `remotion-gpu preview <url>` untuk melihat live preview bersih 9:16 di HP, lalu `remotion-gpu render <NamaKomposisi> output.mp4` untuk render 10x–20x lebih cepat langsung di GPU HP!
+
+---
+
+## CLI Command Reference
+
+| Command | Description |
+| :--- | :--- |
+| `remotion-gpu doctor [--json]` | Checks Node, FFmpeg, `am`, APK `/health`, GPU renderer, and hardware encoders (`/device`). |
+| `remotion-gpu launch [--foreground] [--wait 10]` | Wakes the Android APK via `remotiongpu://wake` deep link and waits until `127.0.0.1:9797/health` responds. |
+| `remotion-gpu preview <url> [--title ...] [--fullscreen]` | Wakes the APK if needed and opens `<url>` inside the clean Hardware WebView Preview tab. |
+| `remotion-gpu render <comp> <out.mp4> [options]` | Bundles/serves `/render-bridge`, extracts audio in parallel, renders frames on Android GPU (`POST /render`), downloads MP4, and muxes audio via FFmpeg. |
+| `remotion-gpu status [--watch] [--json]` | Prints current bridge state and active render job progress (optionally streaming live via SSE). |
+| `remotion-gpu cancel` | Cleanly cancels the active GPU render job and releases hardware resources. |
+| `remotion-gpu mcp` | Starts the Stdio JSON-RPC 2.0 MCP Server for AI coding agents. |
+
+### `render` Options
+```text
+--url <bridgeUrl>         Use an already-running /render-bridge URL instead of auto-bundling
+--project <dir>           Remotion project directory (default: cwd or ~/remotion-studio)
+--entry <path>            Explicit Remotion entry file (auto-detects src/index.ts[x])
+--width <px>              Output video width (default: composition width or 720)
+--height <px>             Output video height (default: composition height or 1280)
+--fps <n>                 Frames per second (default: composition fps or 60)
+--frames <n>              Total frames to render (default: composition durationInFrames or 120)
+--codec <h264|hevc>       Hardware MediaCodec encoder (default: h264)
+--bitrate <bps|14M>       Target video bitrate (default: 14000000 / 14M)
+--audio <auto|none|file>  Audio source: auto-extract via Remotion, none, or local audio file
+--capture <mode>          Capture backend: auto | virtual_display | pixel_copy
+--props <json|@file>      JSON inputProps passed to the composition
+--bridge-port <port>      Local bridge server port (default: 3001)
+--no-cache                Force fresh Remotion bundle rebuild
+--json                    Emit machine-readable NDJSON progress & summary
+```
+
+---
+
+## Localhost REST & SSE API Reference (`http://127.0.0.1:9797`)
+
+All endpoints bind strictly to `127.0.0.1:9797` (configurable via `REMOTION_GPU_PORT`). Optional auth token can be passed via `X-Bridge-Token` header (`REMOTION_GPU_TOKEN`).
+
+| Method & Path | Description |
+| :--- | :--- |
+| `GET /health` | Liveness check, `protocolVersion` (`"1.0"`), current bridge state (`idle \| preparing \| rendering \| ...`), and auth requirement. |
+| `GET /device` | Device model, Android API level, GPU renderer (`Adreno` / `Mali`), WebView version, hardware H.264/HEVC encoders, and free storage. |
+| `POST /preview` | Body: `{ "url": "http://127.0.0.1:3000", "title": "Preview", "fullscreen": true }` — opens live preview inside the APK. |
+| `POST /render` | Body: `{ "url", "compositionId", "width", "height", "fps", "totalFrames", "codec", "bitrate", "captureMode", "outputFilename", "inputProps" }` → returns `202 Accepted` with `{ "jobId", "outputPath", "downloadUrl" }`. |
+| `GET /status` | Returns current bridge state and active/last `JobStatus` (`state`, `frame`, `totalFrames`, `pct`, `fpsRate`, `avgFrameMs`, `etaSec`, `outputPath`, `downloadUrl`, `error`). |
+| `GET /jobs/:jobId` | Returns `JobStatus` for a specific job ID. |
+| `GET /events` | Server-Sent Events (`text/event-stream`) real-time updates: `job.started`, `job.progress`, `job.completed`, `job.failed`, `job.cancelled`. |
+| `POST /cancel` | Cancels the currently running render job (`POST /jobs/:jobId/cancel` also supported). |
+| `GET /artifacts/:jobId` | Streams the finished hardware-encoded MP4 directly over localhost HTTP (works seamlessly inside sandboxed `proot` environments without `/sdcard` mounts). |
+
+### Android Deep Links
+- `remotiongpu://wake?background=1` — Wakes the Foreground Service silently in the background.
+- `remotiongpu://preview?url=http%3A%2F%2F127.0.0.1%3A3000` — Launches directly into the full-screen Live Preview tab.
+
+---
+
+## AI-Agent & MCP Integration
+
+**Remotion GPU Bridge** includes a built-in, zero-dependency **Stdio JSON-RPC 2.0 MCP Server** (`remotion-gpu mcp`) compatible with **Antigravity**, **Claude Code**, **Codex**, and **OpenClaw**.
+
+### MCP Configuration Example
+
+```json
+{
+  "mcpServers": {
+    "remotion-gpu": {
+      "command": "remotion-gpu",
+      "args": ["mcp"]
+    }
+  }
+}
+```
+
+### Exposed MCP Tools
+- `remotion_gpu_doctor` — Inspect Termux environment, APK health, GPU renderer, and hardware codecs
+- `remotion_gpu_launch` — Wake the Android companion APK via deep link and verify readiness
+- `remotion_gpu_preview` — Open a live Remotion preview URL directly on the phone screen
+- `remotion_gpu_render` — Run the full deterministic hardware GPU render + parallel audio mux pipeline
+- `remotion_gpu_status` — Query active render job progress, FPS rate, and ETA
+- `remotion_gpu_cancel` — Abort an active render job cleanly
+
+### Drop-in Agent Skill
+Copy [`skills/remotion-gpu/SKILL.md`](./skills/remotion-gpu/SKILL.md) into your agent's skills directory (e.g. `~/.gemini/config/skills/remotion-gpu/SKILL.md` or `.claude/skills/remotion-gpu/SKILL.md`) to teach your AI agent the complete **doctor -> live preview -> GPU render -> ffprobe QA** workflow automatically.
+
+---
+
+## Cloud APK Build (Zero Local Android SDK)
+
+You do **not** need Android Studio or Gradle installed on your phone. Pushing to GitHub triggers `.github/workflows/build-apk.yml` (Temurin JDK 17 + Gradle 8.10.2), which runs lint, unit tests, builds Debug & Release APKs, generates SHA-256 checksums, and publishes ready-to-install APKs automatically on every `v*` release tag.
+
+---
+
+## Author & Credits
+
+Created and maintained by **Karisyono**:
+
+- **Instagram:** [@kryn.yon](https://instagram.com/kryn.yon)
+- **GitHub:** [@arisynn](https://github.com/arisynn)
+- **Repository:** [github.com/arisynn/remotion-gpu-bridge](https://github.com/arisynn/remotion-gpu-bridge)
+
+Licensed under the [MIT License](./LICENSE). Contributions, device benchmarks, and stars are always welcome!

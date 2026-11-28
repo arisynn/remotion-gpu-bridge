@@ -1,0 +1,123 @@
+package com.remotion.gpubridge
+
+import com.remotion.gpubridge.model.BridgeJson
+import com.remotion.gpubridge.model.JobStatus
+import com.remotion.gpubridge.model.PreviewRequest
+import com.remotion.gpubridge.model.RenderRequest
+import kotlinx.serialization.encodeToString
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class BridgeModelsTest {
+
+    @Test
+    fun renderRequest_roundTripSerialization_preservesFieldsAndDefaults() {
+        val raw = """{"url":"http://127.0.0.1:3000/render","width":1080,"height":1920,"fps":60,"totalFrames":300,"unknownFutureField":123}"""
+        val decoded = BridgeJson.decodeFromString<RenderRequest>(raw)
+
+        assertEquals("http://127.0.0.1:3000/render", decoded.url)
+        assertEquals("Main", decoded.compositionId)
+        assertEquals(1080, decoded.width)
+        assertEquals(1920, decoded.height)
+        assertEquals(60, decoded.fps)
+        assertEquals(0, decoded.startFrame)
+        assertEquals(300, decoded.totalFrames)
+        assertEquals("h264", decoded.codec)
+        assertEquals(14_000_000, decoded.bitrate)
+        assertEquals("auto", decoded.captureMode)
+        assertEquals(1.0f, decoded.deviceScaleFactor, 0.0001f)
+        assertEquals(15_000L, decoded.timeoutPerFrameMs)
+        assertEquals("remotion_gpu_render.mp4", decoded.outputFilename)
+
+        val encoded = BridgeJson.encodeToString(decoded)
+        val roundTrip = BridgeJson.decodeFromString<RenderRequest>(encoded)
+        assertEquals(decoded, roundTrip)
+    }
+
+    @Test
+    fun previewRequest_roundTripSerialization_worksWithDefaultsAndOverrides() {
+        val minimal = BridgeJson.decodeFromString<PreviewRequest>("""{"url":"http://127.0.0.1:3000"}""")
+        assertEquals("http://127.0.0.1:3000", minimal.url)
+        assertEquals("Remotion Live Preview", minimal.title)
+        assertEquals(720, minimal.width)
+        assertEquals(1280, minimal.height)
+        assertTrue(minimal.fullscreen)
+        assertTrue(minimal.bringToFront)
+
+        val custom = PreviewRequest(
+            url = "http://127.0.0.1:3000/?comp=Hero",
+            title = "Hero Preview",
+            width = 1920,
+            height = 1080,
+            fullscreen = false,
+            bringToFront = false
+        )
+        val json = BridgeJson.encodeToString(custom)
+        val parsed = BridgeJson.decodeFromString<PreviewRequest>(json)
+        assertEquals(custom, parsed)
+        assertFalse(parsed.fullscreen)
+        assertFalse(parsed.bringToFront)
+    }
+
+    @Test
+    fun jobStatus_serializationIncludesProgressAndOutputFields() {
+        val idle = JobStatus()
+        assertTrue(idle.ok)
+        assertEquals("idle", idle.state)
+        assertNull(idle.jobId)
+
+        val active = JobStatus(
+            ok = true,
+            state = "rendering",
+            jobId = "job_2026_001",
+            compositionId = "JedakJeduk",
+            frame = 430,
+            startFrame = 0,
+            totalFrames = 1025,
+            pct = 41.95,
+            fpsRate = 28.4,
+            avgFrameMs = 35.2,
+            elapsedSec = 15.14,
+            etaSec = 20.95,
+            captureBackend = "virtual_display_oes",
+            outputPath = "/sdcard/Download/RemotionGPU/jedak.mp4",
+            downloadUrl = "http://127.0.0.1:9797/artifacts/job_2026_001",
+            bytesWritten = 12_345_678L,
+            error = null
+        )
+        val json = BridgeJson.encodeToString(active)
+        assertTrue(json.contains("\"state\":\"rendering\""))
+        assertTrue(json.contains("\"jobId\":\"job_2026_001\""))
+        assertTrue(json.contains("\"captureBackend\":\"virtual_display_oes\""))
+
+        val decoded = BridgeJson.decodeFromString<JobStatus>(json)
+        assertEquals(active, decoded)
+    }
+
+    @Test
+    fun presentationTimeMath_hasZeroCumulativeDriftAtStandardFrameRates() {
+        fun ptsNs(frameIndex: Long, fps: Int): Long = (frameIndex * 1_000_000_000L) / fps.toLong()
+
+        // 60 fps: exact 1 second at frame 60, exact 10 seconds at frame 600, exact 1 hour at frame 216,000
+        assertEquals(0L, ptsNs(0L, 60))
+        assertEquals(16_666_666L, ptsNs(1L, 60))
+        assertEquals(1_000_000_000L, ptsNs(60L, 60))
+        assertEquals(10_000_000_000L, ptsNs(600L, 60))
+        assertEquals(3_600_000_000_000L, ptsNs(216_000L, 60))
+
+        // 30 fps & 24 fps exact integer seconds
+        assertEquals(1_000_000_000L, ptsNs(30L, 30))
+        assertEquals(1_000_000_000L, ptsNs(24L, 24))
+
+        // Monotonicity check over 10,000 frames at 60 fps
+        var prev = -1L
+        for (i in 0L until 10_000L) {
+            val cur = ptsNs(i, 60)
+            assertTrue("PTS must be strictly increasing at frame $i", cur > prev)
+            prev = cur
+        }
+    }
+}
