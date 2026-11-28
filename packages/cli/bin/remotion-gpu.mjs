@@ -9,7 +9,7 @@ import { RemotionGpuClient, normalizeJobStatus, sleep } from "../src/client.mjs"
 import { executeGpuRender } from "../src/render.mjs";
 import { runDoctorCheck, startMcpServer } from "../src/mcp.mjs";
 
-const VERSION = "1.0.1";
+const VERSION = "1.0.2";
 
 function printHelp() {
   console.log(`remotion-gpu v${VERSION} — Hardware Android GPU Render & Live Preview CLI for Remotion
@@ -218,8 +218,8 @@ async function cmdPreview(client, positionals, flags) {
   const fullscreen = flags["no-fullscreen"] ? false : true;
   const title = flags.title ? String(flags.title) : undefined;
 
-  if (!(await client.isReachable(1200))) {
-    await client.launchAndWait({ foreground: true, waitSec: 10 });
+  if (!(await client.isReachable(3000))) {
+    await client.launchAndWait({ foreground: true, waitSec: 12 });
   }
 
   const res = await client.preview({ url, title, fullscreen });

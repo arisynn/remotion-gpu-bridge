@@ -5,6 +5,8 @@ import com.remotion.gpubridge.model.BridgeJson
 import com.remotion.gpubridge.model.JobStatus
 import com.remotion.gpubridge.model.PreviewRequest
 import com.remotion.gpubridge.model.RenderRequest
+import com.remotion.gpubridge.server.LocalHttpServer
+import com.remotion.gpubridge.service.JobManager
 import com.remotion.gpubridge.storage.RenderOutputPublisher
 import kotlinx.serialization.encodeToString
 import org.junit.Assert.assertEquals
@@ -143,5 +145,40 @@ class BridgeModelsTest {
         assertEquals("hello_world.mp4", RenderOutputPublisher.sanitizeFilename("../dir/hello world"))
         assertEquals("clip-01.MP4", RenderOutputPublisher.sanitizeFilename("clip-01.MP4"))
         assertEquals("clip-02.mp4", RenderOutputPublisher.sanitizeFilename("clip-02.mp4"))
+    }
+
+    @Test
+    fun captureMode_pixelCopyAliases_triggerForceFallback() {
+        assertTrue(JobManager.isForcePixelCopyMode("pixel_copy"))
+        assertTrue(JobManager.isForcePixelCopyMode("pixelcopy"))
+        assertTrue(JobManager.isForcePixelCopyMode("PIXEL_COPY"))
+        assertTrue(JobManager.isForcePixelCopyMode("fallback"))
+        assertTrue(JobManager.isForcePixelCopyMode("mode_b"))
+
+        assertFalse(JobManager.isForcePixelCopyMode("auto"))
+        assertFalse(JobManager.isForcePixelCopyMode("virtual_display"))
+        assertFalse(JobManager.isForcePixelCopyMode(null))
+
+        assertTrue(JobManager.isAutoCaptureMode("auto"))
+        assertTrue(JobManager.isAutoCaptureMode(""))
+        assertFalse(JobManager.isAutoCaptureMode("virtual_display"))
+        assertFalse(JobManager.isAutoCaptureMode("pixel_copy"))
+    }
+
+    @Test
+    fun corsOriginValidation_allowsStrictLoopbackAndRejectsSpoofedSuffixes() {
+        assertTrue(LocalHttpServer.isLoopbackOrigin("http://127.0.0.1"))
+        assertTrue(LocalHttpServer.isLoopbackOrigin("http://127.0.0.1:3001"))
+        assertTrue(LocalHttpServer.isLoopbackOrigin("http://localhost"))
+        assertTrue(LocalHttpServer.isLoopbackOrigin("http://localhost:9797"))
+
+        assertFalse(LocalHttpServer.isLoopbackOrigin("http://localhost.evil.com"))
+        assertFalse(LocalHttpServer.isLoopbackOrigin("http://127.0.0.1.evil.com"))
+        assertFalse(LocalHttpServer.isLoopbackOrigin("http://localhost@evil.com"))
+        assertFalse(LocalHttpServer.isLoopbackOrigin("http://localhost:99999"))
+        assertFalse(LocalHttpServer.isLoopbackOrigin("http://localhost:0"))
+        assertFalse(LocalHttpServer.isLoopbackOrigin("https://evil.com"))
+        assertFalse(LocalHttpServer.isLoopbackOrigin(""))
+        assertFalse(LocalHttpServer.isLoopbackOrigin(null))
     }
 }

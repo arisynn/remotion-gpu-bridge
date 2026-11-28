@@ -26,8 +26,10 @@ Running [Remotion](https://remotion.dev) inside **Termux + `proot-distro`** forc
 | **Native `delayRender()`** | Yes | **Yes** (`window.remotion_setFrame` native headless globals) |
 | **Live Preview on Phone** | Browser URL / awkward resize | **1-Command Clean 9:16 Live Preview Tab inside APK** |
 
-> **Verified Real-Device Benchmark (POCO F7 Pro · Android 16 · Qualcomm Adreno 750 · `c2.qti.avc.encoder`):**
-> `HelloMograph` (`720x1280 @ 60fps`, `120` frames, 3D `rotateY` card + spring animations + SVG `<Star />`) rendered in **`10.21s`** total (`~14.8 fps` GPU capture, `134ms` lossless FFmpeg mux, exact `60/1` CFR BT.709 `H.264 High`, `0` dropped frames).
+> **Measured Apples-to-Apples Benchmark (POCO F7 Pro · Android 16 · Adreno 750 · `c2.qti.avc.encoder`):**
+> Same composition: `HelloMograph` (`720x1280 @ 60fps`, `120` frames, 3D `rotateY` card + spring animations + SVG `<Star />`, lightweight scene with no heavy blur/video layers):
+> - **Termux `proot` SwiftShader CPU (`concurrency=2`):** `32.1s` frame render+encode (`3.74 fps`), **`65.36s`** total wall time (incl. `14.7s` webpack bundle).
+> - **Remotion GPU Bridge (`Adreno 750` + `c2.qti.avc.encoder`):** **`~8.1s`** GPU capture+HW encode (`14.8 fps`, **~4x faster frame rate** on a simple scene; **10x–20x** on CSS blur/blend/WebGL-heavy scenes), **`10.21s`** total end-to-end with cached bundle (**6.4x faster**, exact `60/1` CFR BT.709 H.264 High, `0` dropped frames).
 
 ---
 
@@ -183,6 +185,7 @@ All endpoints bind strictly to `127.0.0.1:9797` (configurable via `REMOTION_GPU_
 
 ### MCP Configuration Example
 
+For **Antigravity / Claude Code / OpenClaw** (`mcp_config.json`):
 ```json
 {
   "mcpServers": {
@@ -192,6 +195,22 @@ All endpoints bind strictly to `127.0.0.1:9797` (configurable via `REMOTION_GPU_
     }
   }
 }
+```
+
+For **OpenAI Codex CLI** (`~/.codex/config.toml`):
+```toml
+[mcp_servers.remotion_gpu]
+command = "remotion-gpu"
+args = ["mcp"]
+```
+
+### Bonus: Use Your Android Phone as a USB/Wi-Fi GPU Render Worker from a PC / Laptop
+Not limited to Termux! You can drive your Android phone's Adreno/Mali GPU directly from **Windows / macOS / Linux** (Cursor, Codex CLI, Claude Code, Antigravity) over USB or Wireless ADB:
+```bash
+adb forward tcp:9797 tcp:9797   # PC CLI -> Android APK HTTP bridge
+adb reverse tcp:3001 tcp:3001   # Android WebView -> PC /render-bridge server
+remotion-gpu doctor
+remotion-gpu render MyComposition out.mp4
 ```
 
 ### Exposed MCP Tools

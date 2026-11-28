@@ -105,10 +105,16 @@ function renderProgressBar(status, width = 24) {
   const pct = Math.max(0, Math.min(100, status.pct || 0));
   const filled = Math.round((pct / 100) * width);
   const bar = "█".repeat(filled) + "░".repeat(Math.max(0, width - filled));
+  const displayFrame =
+    status.totalFrames > 0
+      ? status.state === "completed"
+        ? status.totalFrames
+        : Math.min(status.totalFrames, status.frame)
+      : status.frame;
   const frameStr =
     status.totalFrames > 0
-      ? `${status.frame}/${status.totalFrames}`
-      : `${status.frame}`;
+      ? `${displayFrame}/${status.totalFrames}`
+      : `${displayFrame}`;
   const fpsStr = status.fpsRate > 0 ? `${status.fpsRate.toFixed(1)} fps` : "...";
   const etaStr =
     status.etaSec !== null && status.etaSec !== undefined && Number.isFinite(Number(status.etaSec))
@@ -122,6 +128,7 @@ async function extractAudioParallel({
   projectDir,
   compositionId,
   entryPoint,
+  inputProps,
   tempDir,
   log,
 }) {
@@ -137,10 +144,18 @@ async function extractAudioParallel({
     return { audioFile: resolved, mode: "file" };
   }
 
-  // Auto audio extraction via Remotion CLI
+  // Auto audio extraction via Remotion CLI (forwarding inputProps so audio matches GPU video)
   const rawAudioPath = path.join(tempDir, "audio.aac");
   const isUnderTermuxHome = rawAudioPath.startsWith("/data/data/com.termux/files/home/");
   const outArg = isUnderTermuxHome ? toProotPath(rawAudioPath) : rawAudioPath;
+
+  const extraPropsArgs = [];
+  if (inputProps && typeof inputProps === "object" && Object.keys(inputProps).length > 0) {
+    const propsFilePath = path.join(tempDir, "audio_input_props.json");
+    fs.writeFileSync(propsFilePath, JSON.stringify(inputProps), "utf8");
+    const propsArg = isUnderTermuxHome ? toProotPath(propsFilePath) : propsFilePath;
+    extraPropsArgs.push(`--props=${propsArg}`);
+  }
 
   log("Extracting composition audio track in parallel (--codec=aac)...");
   const args = [
@@ -150,6 +165,7 @@ async function extractAudioParallel({
     outArg,
     "--codec=aac",
     "--audio-codec=aac",
+    ...extraPropsArgs,
     "--overwrite",
   ];
 
@@ -406,6 +422,7 @@ export async function executeGpuRender(client, opts) {
           projectDir,
           compositionId,
           entryPoint,
+          inputProps,
           tempDir,
           log,
         })

@@ -535,9 +535,20 @@
       method,
     };
 
-    // Only emit Android callback if this seek was not superseded by a newer seek
+    // Only emit Android callback if this seek was not superseded by a newer seek.
+    // Fail loudly via onFrameError on delayRender/asset timeout instead of encoding a half-rendered frame.
     if (!state.disposed && seq === state.seekSeq) {
-      safeAndroidCall("onFrameReady", targetFrame, JSON.stringify(stats));
+      if (stats.timedOut) {
+        const errPayload = JSON.stringify({
+          ...stats,
+          error: `Frame ${targetFrame} timed out after ${timeoutMs}ms waiting for delayRender/assets`,
+        });
+        if (!safeAndroidCall("onFrameError", targetFrame, errPayload)) {
+          safeAndroidCall("onError", `Frame ${targetFrame} timed out after ${timeoutMs}ms`);
+        }
+      } else {
+        safeAndroidCall("onFrameReady", targetFrame, JSON.stringify(stats));
+      }
     }
 
     return stats;

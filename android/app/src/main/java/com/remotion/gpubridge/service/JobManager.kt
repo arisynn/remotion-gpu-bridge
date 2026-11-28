@@ -264,9 +264,8 @@ object JobManager {
         try {
             checkNotCancelled()
 
-            val mode = req.captureMode.lowercase(Locale.US)
-            val forceFallback = mode == "pixelcopy" || mode == "fallback" || mode == "mode_b"
-            val allowAutoFallback = mode == "auto"
+            val forceFallback = isForcePixelCopyMode(req.captureMode)
+            val allowAutoFallback = isAutoCaptureMode(req.captureMode)
 
             encoder = HardwareVideoEncoder(artifactFile, req)
             appendLog(
@@ -530,6 +529,18 @@ object JobManager {
 
     private fun emitSse(eventName: String, jsonPayload: String) {
         _sseEventsFlow.tryEmit(eventName to jsonPayload)
+    }
+
+    internal fun isForcePixelCopyMode(rawMode: String?): Boolean {
+        return when (rawMode?.trim()?.lowercase(Locale.US)) {
+            "pixel_copy", "pixelcopy", "fallback", "mode_b" -> true
+            else -> false
+        }
+    }
+
+    internal fun isAutoCaptureMode(rawMode: String?): Boolean {
+        val norm = rawMode?.trim()?.lowercase(Locale.US)
+        return norm.isNullOrEmpty() || norm == "auto"
     }
 
     private fun round2(value: Double): Double = round(value * 100.0) / 100.0

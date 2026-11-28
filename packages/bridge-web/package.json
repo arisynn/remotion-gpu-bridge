@@ -1,8 +1,11 @@
 {
   "name": "@remotion-gpu-bridge/bridge-web",
-  "version": "1.0.0",
+  "version": "1.0.2",
   "description": "Zero-dependency browser frame-sync client and local Node 20 Remotion /render-bridge HTTP server.",
   "type": "module",
+  "scripts": {
+    "test": "node --test test/*.test.mjs"
+  },
   "main": "./server.mjs",
   "exports": {
     ".": "./server.mjs",

@@ -370,10 +370,8 @@ class LocalHttpServer(
 
     private fun withLoopbackCors(response: Response, session: IHTTPSession): Response {
         val origin = session.headers["origin"]
-        if (!origin.isNullOrBlank() &&
-            (origin.startsWith("http://127.0.0.1") || origin.startsWith("http://localhost"))
-        ) {
-            response.addHeader("Access-Control-Allow-Origin", origin)
+        if (isLoopbackOrigin(origin)) {
+            response.addHeader("Access-Control-Allow-Origin", origin!!.trim())
             response.addHeader("Vary", "Origin")
         }
         response.addHeader("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
@@ -432,7 +430,24 @@ class LocalHttpServer(
         private const val TAG = "LocalHttpServer"
         private const val LOOPBACK_HOST = "127.0.0.1"
         private const val MIME_JSON = "application/json; charset=utf-8"
-        private const val VERSION = "1.0.1"
+        private const val VERSION = "1.0.2"
         private const val PROTOCOL_VERSION = "1.0"
+        private val LOOPBACK_ORIGIN_REGEX = Regex("^http://(127\\.0\\.0\\.1|localhost)(:\\d{1,5})?$")
+
+        /**
+         * Strictly validates loopback-only CORS origins (`http://127.0.0.1[:port]` or
+         * `http://localhost[:port]`), rejecting suffix-spoofed domains like `http://localhost.evil.com`.
+         */
+        internal fun isLoopbackOrigin(rawOrigin: String?): Boolean {
+            if (rawOrigin.isNullOrBlank()) return false
+            val trimmed = rawOrigin.trim().lowercase()
+            val match = LOOPBACK_ORIGIN_REGEX.matchEntire(trimmed) ?: return false
+            val portGroup = match.groupValues[2]
+            if (portGroup.isNotEmpty()) {
+                val port = portGroup.removePrefix(":").toIntOrNull() ?: return false
+                if (port !in 1..65535) return false
+            }
+            return true
+        }
     }
 }

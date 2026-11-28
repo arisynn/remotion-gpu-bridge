@@ -12,7 +12,7 @@ import { executeGpuRender } from "./render.mjs";
 
 const MCP_SERVER_INFO = Object.freeze({
   name: "remotion-gpu-bridge",
-  version: "1.0.0",
+  version: "1.0.2",
 });
 
 const MCP_PROTOCOL_VERSION = "2024-11-05";
@@ -197,8 +197,8 @@ async function handleToolCall(name, args = {}) {
     }
     case "remotion_gpu_preview": {
       if (!args.url) throw new Error("Missing required parameter: url");
-      if (!(await client.isReachable(1200))) {
-        await client.launchAndWait({ foreground: true, waitSec: 10 });
+      if (!(await client.isReachable(3000))) {
+        await client.launchAndWait({ foreground: true, waitSec: 12 });
       }
       return client.preview({
         url: String(args.url),

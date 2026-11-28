@@ -338,11 +338,23 @@ export function normalizeJobStatus(raw) {
       : totalFrames > 0
         ? Math.min(100, (frame / totalFrames) * 100)
         : 0;
+  const elapsedSec =
+    job.elapsedSec !== undefined && job.elapsedSec !== null
+      ? Number(job.elapsedSec)
+      : job.elapsedMs !== undefined && job.elapsedMs !== null
+        ? Number(job.elapsedMs) / 1000
+        : 0;
+  const elapsedMs =
+    job.elapsedMs !== undefined && job.elapsedMs !== null
+      ? Number(job.elapsedMs)
+      : Math.round(elapsedSec * 1000);
+  const captureBackend = job.captureBackend ?? job.captureMode ?? null;
   return {
     jobId: job.jobId ?? job.id ?? null,
     state: String(job.state ?? job.status ?? "idle").toLowerCase(),
     compositionId: job.compositionId ?? null,
-    captureMode: job.captureMode ?? null,
+    captureMode: captureBackend,
+    captureBackend,
     codec: job.codec ?? null,
     width: job.width ?? null,
     height: job.height ?? null,
@@ -352,7 +364,8 @@ export function normalizeJobStatus(raw) {
     pct,
     fpsRate: Number(job.fpsRate ?? job.renderFps ?? 0),
     avgFrameMs: Number(job.avgFrameMs ?? 0),
-    elapsedMs: Number(job.elapsedMs ?? 0),
+    elapsedSec,
+    elapsedMs,
     etaSec: job.etaSec ?? job.etaSeconds ?? null,
     outputPath: job.outputPath ?? null,
     downloadUrl: job.downloadUrl ?? null,
