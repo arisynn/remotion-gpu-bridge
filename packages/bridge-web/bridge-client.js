@@ -15,9 +15,11 @@
   if (typeof window === "undefined") return;
   if (window.__REMOTION_GPU_BRIDGE__ && window.__REMOTION_GPU_BRIDGE__.__installed) return;
 
-  const BRIDGE_VERSION = "1.0";
+  const BRIDGE_VERSION = "1.2";
   const trackedWebGlContexts = new Set();
   const customDelayHandles = new Set();
+  const preloadedImageCache = new Map();
+  const decodedImageSrcSet = new Set();
 
   // Track WebGL/WebGL2 contexts as they are created so we can call gl.finish()
   // without accidentally creating a context on a 2D canvas later.
@@ -170,6 +172,13 @@
         document.body.style.width = `${width}px`;
         document.body.style.height = `${height}px`;
       }
+      for (const id of ["video-container", "root"]) {
+        const el = document.getElementById(id);
+        if (el) {
+          el.style.width = `${width}px`;
+          el.style.height = `${height}px`;
+        }
+      }
     } catch {
       // Ignore before body exists
     }
@@ -223,6 +232,7 @@
           state.height = Number(meta.height) || state.height;
           state.fps = Number(meta.fps) || state.fps;
           state.totalFrames = Number(meta.durationInFrames) || state.totalFrames;
+          applyViewportSizing(state.width, state.height);
 
           // Step 2: Mount the target composition cleanly in native render mode!
           window.remotion_setBundleMode({
@@ -279,6 +289,95 @@
     return { waitMs: performance.now() - start, timedOut: countPendingDelayHandles() > 0 };
   }
 
+  async function preloadStaticAssets(timeoutMs = 5000) {
+    const list = Array.isArray(window.remotion_staticFiles) ? window.remotion_staticFiles : [];
+    const imgExts = [".png", ".jpg", ".jpeg", ".webp", ".gif", ".avif", ".svg"];
+    const imgEntries = list.filter((item) => {
+      if (!item || typeof item.src !== "string") return false;
+      const clean = item.src.split("?")[0].toLowerCase();
+      return imgExts.some((ext) => clean.endsWith(ext));
+    });
+    if (imgEntries.length === 0) return 0;
+
+    const tasks = imgEntries.map(async (item) => {
+      const src = item.src;
+      if (preloadedImageCache.has(src)) return;
+      try {
+        const img = new Image();
+        img.decoding = "sync";
+        img.src = src;
+        preloadedImageCache.set(src, img);
+        if (!img.complete) {
+          await new Promise((resolve) => {
+            img.onload = resolve;
+            img.onerror = resolve;
+          });
+        }
+        if (typeof img.decode === "function") {
+          await img.decode().catch(() => {});
+        }
+        if (img.complete && img.naturalWidth > 0) {
+          decodedImageSrcSet.add(src);
+          if (img.currentSrc) decodedImageSrcSet.add(img.currentSrc);
+        }
+      } catch {
+        // Ignore non-fatal asset preload error
+      }
+    });
+
+    await withTimeout(Promise.all(tasks), timeoutMs);
+    return decodedImageSrcSet.size;
+  }
+
+  function discoverAudioInfo() {
+    try {
+      if (typeof window.remotion_collectAssets === "function") {
+        const collected = window.remotion_collectAssets() || [];
+        for (const asset of collected) {
+          if (asset && asset.type === "audio" && typeof asset.src === "string" && asset.src) {
+            const startFrame = Number(asset.audioStartFrame ?? 0);
+            const startSec = Math.max(0, startFrame / Math.max(1, state.fps));
+            return {
+              audioUrl: new URL(asset.src, window.location.href).href,
+              audioStartSec: Number(startSec.toFixed(3)),
+              audioVolume: Math.max(0, Math.min(1, Number(asset.volume ?? 1))),
+              audioPlaybackRate: Number(asset.playbackRate || 1),
+            };
+          }
+        }
+      }
+
+      const audioEl = document.querySelector("audio[src]");
+      if (audioEl && audioEl.src) {
+        return {
+          audioUrl: audioEl.src,
+          audioStartSec: 0,
+          audioVolume: Math.max(0, Math.min(1, Number(audioEl.volume ?? 1))),
+          audioPlaybackRate: Number(audioEl.playbackRate || 1),
+        };
+      }
+
+      const list = Array.isArray(window.remotion_staticFiles) ? window.remotion_staticFiles : [];
+      const audioExts = [".mp3", ".wav", ".m4a", ".aac", ".ogg", ".flac"];
+      const match = list.find((item) => {
+        if (!item || typeof item.src !== "string") return false;
+        const clean = item.src.split("?")[0].toLowerCase();
+        return audioExts.some((ext) => clean.endsWith(ext));
+      });
+      if (match && match.src) {
+        return {
+          audioUrl: new URL(match.src, window.location.href).href,
+          audioStartSec: 0,
+          audioVolume: 1,
+          audioPlaybackRate: 1,
+        };
+      }
+    } catch {
+      // Ignore audio discovery errors
+    }
+    return null;
+  }
+
   async function waitForFonts(remainingMs) {
     if (!document.fonts || !document.fonts.ready) return;
     await withTimeout(document.fonts.ready, Math.max(100, remainingMs));
@@ -290,7 +389,12 @@
 
     let decoded = 0;
     const tasks = imgs.map(async (img) => {
-      if (!img.src && !img.currentSrc) return;
+      const src = img.currentSrc || img.src;
+      if (!src) return;
+      if (img.complete && img.naturalWidth > 0 && decodedImageSrcSet.has(src)) {
+        decoded += 1;
+        return;
+      }
       if (!img.complete) {
         await new Promise((resolve) => {
           const done = () => {
@@ -308,6 +412,10 @@
         } catch {
           // Broken or SVG data URI decode rejection is non-fatal
         }
+      }
+      if (img.complete && img.naturalWidth > 0) {
+        decodedImageSrcSet.add(src);
+        if (img.src) decodedImageSrcSet.add(img.src);
       }
       decoded += 1;
     });
@@ -388,12 +496,15 @@
     return flushed;
   }
 
+  let mediaEnabledConfigured = false;
+
   function invokeSeek(frameIndex) {
     const compId = state.compositionId || window.remotion_compositionId || undefined;
 
     if (typeof window.remotion_setFrame === "function") {
-      if (typeof window.remotion_setMediaEnabled === "function") {
-        window.remotion_setMediaEnabled(true, state.mode === "preview");
+      if (!mediaEnabledConfigured && typeof window.remotion_setMediaEnabled === "function") {
+        mediaEnabledConfigured = true;
+        window.remotion_setMediaEnabled(true, false);
       }
       // Remotion headless accepts (frame, compositionId, ...); extra args are ignored by 1-arg versions
       window.remotion_setFrame(frameIndex, compId, 0);
@@ -437,25 +548,37 @@
       setInputProps(merged.inputProps);
     }
 
-    if (state.mode === "render") {
+    if (state.mode === "render" || state.mode === "preview") {
       applyViewportSizing(state.width, state.height);
     }
 
     await waitForRemotionRuntime(Math.min(state.timeoutPerFrameMs, 15000));
+    await preloadStaticAssets(4500);
     await waitForFonts(3000);
     await doubleRaf();
 
     state.initialized = true;
+
+    const compositions =
+      typeof window.remotion_getCompositionNames === "function"
+        ? window.remotion_getCompositionNames()
+        : (state.compositionId ? [state.compositionId] : []);
+    const audioInfo = discoverAudioInfo();
 
     const result = {
       ok: true,
       version: BRIDGE_VERSION,
       mode: state.mode,
       compositionId: state.compositionId || window.remotion_compositionId || null,
+      compositions,
       width: state.width,
       height: state.height,
       fps: state.fps,
       totalFrames: state.totalFrames,
+      audioUrl: audioInfo?.audioUrl || null,
+      audioStartSec: audioInfo?.audioStartSec || 0,
+      audioVolume: audioInfo?.audioVolume ?? 1,
+      audioPlaybackRate: audioInfo?.audioPlaybackRate ?? 1,
       hasNativeRemotion: typeof window.remotion_setFrame === "function",
       hasPlayerRef: Boolean(state.playerRef),
       readyAt: Date.now(),
@@ -520,8 +643,12 @@
     // 6. Flush WebGL pipelines for @remotion/three and custom shaders
     const webglFlushed = flushWebGl();
 
-    // 7. Commit frame via rAF (Android VirtualDisplay postVisualStateCallback + Choreographer handles final swap)
-    await nextRaf();
+    // 7. Commit frame via rAF (skip redundant second rAF in fastPreview mode since Android awaits SurfaceTexture frame arrival)
+    if (!options.fastPreview) {
+      await nextRaf();
+    }
+
+    const audioInfo = state.mode === "preview" ? discoverAudioInfo() : null;
 
     const stats = {
       frame: targetFrame,
@@ -533,6 +660,7 @@
       webglFlushed,
       timedOut: Boolean(delayResult.timedOut || performance.now() >= deadline),
       method,
+      ...(audioInfo ? { audioUrl: audioInfo.audioUrl, audioStartSec: audioInfo.audioStartSec } : {}),
     };
 
     // Only emit Android callback if this seek was not superseded by a newer seek.

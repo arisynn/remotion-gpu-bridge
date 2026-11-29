@@ -86,8 +86,24 @@ object RenderOutputPublisher {
         }
 
         val uri = scannedUri.get() ?: return null
+
+        // Verify that this APK's UID actually has Scoped Storage read access to the scanned URI.
+        // If Termux created the file on Android 11–16, MediaScanner indexes it under Termux's UID
+        // and our APK will get SecurityException when previewing or sharing it unless we fall back to upload.
+        val canReadDirectly = try {
+            context.contentResolver.openInputStream(uri)?.use { stream ->
+                stream.read() >= -1
+            } == true
+        } catch (t: Throwable) {
+            Log.w(TAG, "Scanned URI $uri is not readable by APK under Scoped Storage (${t.message}); requesting binary upload fallback")
+            false
+        }
+        if (!canReadDirectly) {
+            return null
+        }
+
         val displayPath = toFriendlyDisplayPath(normalizedPath, preferredDisplayName)
-        Log.i(TAG, "Indexed existing MP4 via MediaScanner: $displayPath -> $uri")
+        Log.i(TAG, "Indexed & verified readable MP4 via MediaScanner: $displayPath -> $uri")
         return PublishedOutput(
             displayPath = displayPath,
             contentUri = uri.toString(),
@@ -182,10 +198,30 @@ object RenderOutputPublisher {
             }
             resolver.update(uri, doneValues, null, null)
 
-            Log.i(TAG, "Published MP4 to MediaStore: $relativePath/$safeName ($fileSize bytes) uri=$uri")
+            // Trigger MediaScanner on the public file path so OEM Gallery apps (Xiaomi HyperOS, Google Photos)
+            // immediately index the MP4 under MediaStore.Video as well as Downloads.
+            val publicFilePath = "/storage/emulated/0/$relativePath/$safeName"
+            val videoUriRef = AtomicReference<Uri?>(null)
+            try {
+                val scanLatch = CountDownLatch(1)
+                MediaScannerConnection.scanFile(
+                    context.applicationContext,
+                    arrayOf(publicFilePath),
+                    arrayOf("video/mp4")
+                ) { _, scannedVideoUri ->
+                    videoUriRef.set(scannedVideoUri)
+                    scanLatch.countDown()
+                }
+                scanLatch.await(1_500L, TimeUnit.MILLISECONDS)
+            } catch (_: Throwable) {
+                // Non-fatal
+            }
+
+            val finalUri = videoUriRef.get() ?: uri
+            Log.i(TAG, "Published MP4 to MediaStore: $relativePath/$safeName ($fileSize bytes) uri=$finalUri")
             PublishedOutput(
                 displayPath = "$relativePath/$safeName",
-                contentUri = uri.toString(),
+                contentUri = finalUri.toString(),
                 bytesWritten = fileSize
             )
         } catch (t: Throwable) {

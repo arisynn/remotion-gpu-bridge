@@ -8,6 +8,7 @@ import com.remotion.gpubridge.model.PreviewRequest
 import com.remotion.gpubridge.model.PublishRequest
 import com.remotion.gpubridge.model.PublishResponse
 import com.remotion.gpubridge.model.RenderRequest
+import com.remotion.gpubridge.preview.NativeGpuPreviewEngine
 import com.remotion.gpubridge.server.LocalHttpServer
 import com.remotion.gpubridge.service.JobManager
 import com.remotion.gpubridge.storage.RenderOutputPublisher
@@ -244,5 +245,23 @@ class BridgeModelsTest {
         assertNull(JobManager.getCurrentStatus().jobId)
         assertTrue(JobManager.logsFlow.value.isEmpty())
         assertTrue(JobManager.historyFlow.value.isEmpty())
+    }
+
+    @Test
+    fun nativePreviewEngine_normalizesAnyPreviewUrlToRenderBridgeEndpoint() {
+        val (origin1, bridge1, comp1) = NativeGpuPreviewEngine.normalizePreviewEndpoint(
+            "http://127.0.0.1:3000/preview-player?comp=Hero"
+        )
+        assertEquals("http://127.0.0.1:3000", origin1)
+        assertEquals("http://127.0.0.1:3000/render-bridge?mode=preview&comp=Hero", bridge1)
+        assertEquals("Hero", comp1)
+
+        val (origin2, bridge2, comp2) = NativeGpuPreviewEngine.normalizePreviewEndpoint(
+            "127.0.0.1:3001",
+            explicitCompId = "JedakJeduk"
+        )
+        assertEquals("http://127.0.0.1:3001", origin2)
+        assertEquals("http://127.0.0.1:3001/render-bridge?mode=preview&comp=JedakJeduk", bridge2)
+        assertEquals("JedakJeduk", comp2)
     }
 }

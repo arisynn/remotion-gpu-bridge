@@ -242,12 +242,13 @@ object JsBridgeScript {
         """.trimIndent()
     }
 
-    fun buildSeekFrameScript(frameIndex: Int): String {
+    fun buildSeekFrameScript(frameIndex: Int, fastPreview: Boolean = false): String {
+        val optsArg = if (fastPreview) "{ fastPreview: true }" else "{}"
         return """
             (function() {
               var b = window.__REMOTION_GPU_BRIDGE__;
               if (b && typeof b.seekFrame === 'function') {
-                b.seekFrame($frameIndex);
+                b.seekFrame($frameIndex, $optsArg);
               } else if (b && typeof b.setFrame === 'function') {
                 b.setFrame($frameIndex);
               } else if (window.$JS_INTERFACE_NAME && window.$JS_INTERFACE_NAME.onError) {

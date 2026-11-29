@@ -58,6 +58,8 @@ object JobManager {
 
     private const val TAG = "JobManager"
     const val DEFAULT_PORT = 9797
+    const val LATEST_PLAYABLE_FILENAME = "latest_final.mp4"
+    const val PREVIEW_CACHE_FILENAME = "preview_cache.mp4"
     private const val PREFS_NAME = "remotion_gpu_bridge_prefs"
     private const val KEY_BRIDGE_TOKEN = "bridge_token"
     private const val MAX_LOG_LINES = 250
@@ -156,7 +158,7 @@ object JobManager {
      * Resets completed/failed/cancelled job status, logs, and history back to a clean idle state
      * without closing the app. Returns false if a render job is currently active.
      */
-    fun clearSession(): Boolean {
+    fun clearSession(context: Context? = null): Boolean {
         synchronized(jobLock) {
             if (isBusy() || activeRenderJob?.isActive == true) {
                 return false
@@ -164,7 +166,51 @@ object JobManager {
             _statusFlow.value = JobStatus()
             _logsFlow.value = emptyList()
             _historyFlow.value = emptyList()
+            if (context != null) {
+                try {
+                    val dir = getSafeRendersCacheDir(context)
+                    File(dir, LATEST_PLAYABLE_FILENAME).takeIf { it.exists() }?.delete()
+                    File(dir, PREVIEW_CACHE_FILENAME).takeIf { it.exists() }?.delete()
+                } catch (_: Throwable) {
+                    // Ignore cleanup errors
+                }
+            }
             return true
+        }
+    }
+
+    fun getLatestPlayableFile(context: Context): File? {
+        val file = File(getSafeRendersCacheDir(context), LATEST_PLAYABLE_FILENAME)
+        return if (file.exists() && file.isFile && file.length() > 0L) file else null
+    }
+
+    fun saveLatestPlayableFile(context: Context, sourceFile: File): File? {
+        if (!sourceFile.exists() || sourceFile.length() <= 0L) return null
+        return try {
+            val dest = File(getSafeRendersCacheDir(context), LATEST_PLAYABLE_FILENAME)
+            if (sourceFile.absolutePath != dest.absolutePath) {
+                sourceFile.copyTo(dest, overwrite = true)
+            }
+            dest
+        } catch (t: Throwable) {
+            Log.w(TAG, "Failed saving latest playable cache copy: ${t.message}")
+            null
+        }
+    }
+
+    fun saveLatestPlayableFromUri(context: Context, uriString: String?): File? {
+        if (uriString.isNullOrBlank()) return null
+        return try {
+            val dest = File(getSafeRendersCacheDir(context), LATEST_PLAYABLE_FILENAME)
+            context.applicationContext.contentResolver.openInputStream(android.net.Uri.parse(uriString))?.use { input ->
+                dest.outputStream().use { output ->
+                    input.copyTo(output, bufferSize = 64 * 1024)
+                }
+            }
+            if (dest.exists() && dest.length() > 0L) dest else null
+        } catch (t: Throwable) {
+            Log.w(TAG, "Failed copying playable URI to local cache: ${t.message}")
+            null
         }
     }
 
@@ -196,7 +242,9 @@ object JobManager {
         desiredFilename: String,
         hasAudio: Boolean
     ): PublishResponse {
-        val published = RenderOutputPublisher.publish(context.applicationContext, uploadedFile, desiredFilename)
+        val appCtx = context.applicationContext
+        saveLatestPlayableFile(appCtx, uploadedFile)
+        val published = RenderOutputPublisher.publish(appCtx, uploadedFile, desiredFilename)
         try {
             if (uploadedFile.exists()) uploadedFile.delete()
         } catch (_: Throwable) {
@@ -237,8 +285,9 @@ object JobManager {
         desiredFilename: String?,
         hasAudio: Boolean
     ): PublishResponse {
+        val appCtx = context.applicationContext
         val scanned = RenderOutputPublisher.scanExistingSharedFile(
-            context = context.applicationContext,
+            context = appCtx,
             rawFilePath = filePath,
             preferredDisplayName = desiredFilename
         )
@@ -250,6 +299,8 @@ object JobManager {
                 fallbackToUpload = true,
                 error = "Could not index shared storage file via MediaScanner; upload final MP4 instead"
             )
+
+        saveLatestPlayableFromUri(appCtx, scanned.contentUri)
 
         applyPublishedOutputToJob(
             jobId = jobId,
@@ -656,6 +707,7 @@ object JobManager {
             val finalFps = round2(req.totalFrames / totalElapsedSec.coerceAtLeast(0.01))
 
             if (req.publishToGallery) {
+                saveLatestPlayableFile(appContext, artifactFile)
                 val published = RenderOutputPublisher.publish(appContext, artifactFile, req.outputFilename)
                 val completed = _statusFlow.value.copy(
                     ok = true,
