@@ -65,16 +65,18 @@ remotion-gpu doctor
 
 ## 6. Black Flickering Tiles / Glitches in Live Preview (While Render Is Clean)
 
-**Symptom:** Live preview in the APK shows flickering black rectangles on Adreno GPUs, while the rendered MP4 looks completely clean.
+**Symptom:** Live preview in a mobile browser or older WebView shows flickering black rectangles on Adreno GPUs when scaling `1080x1920` DOM trees on a `dpr = 3.0` screen, while the rendered MP4 looks completely clean.
 
-**Cause & Fix (`v1.0.4+`):**
-1. Update to APK **`v1.0.4+`** (switches `previewWebView` from redundant `LAYER_TYPE_HARDWARE` double-FBO to native `LAYER_TYPE_NONE` + `offscreenPreRaster = true`).
-2. Prefer **`remotion-gpu dev --project ~/remotion-studio --comp <CompId>`** (serves the lightweight `/preview-player` without heavy desktop Remotion Studio timeline/inspector overhead, and auto-reloads via SSE on every edit in Native Node.js Termux without `proot-distro`).
+**Cause & Permanent Fix (`v1.2.0+`):**
+1. Update to APK **`v1.2.0+`** — features the **Frame-Gated OpenGL Native GPU Preview Engine** (`NativeGpuPreviewEngine.kt`). It removes the onscreen WebView completely, runs `/render-bridge` inside an offscreen `160 DPI` (`dpr = 1.0`) `VirtualDisplay` (saving 9x–36x GPU tile VRAM), pre-decodes static images once at boot, and only calls `eglSwapBuffers()` onto the native Android `TextureView` after `onFrameReady` + `postVisualStateCallback` confirm 100% tile completion.
+2. For heavy multi-layer 60fps edits (e.g. 3×3 mirror-tile Jedak-Jeduk drops), tap **`⚡ 60fps`** in the APK's bottom Media Player dock to tee the OES texture into a hardware `MediaCodec` H.264 cache (`preview_cache.mp4`) and watch at a locked **60.0 fps** with synced native audio.
 
 ---
 
-## 7. Duplicate Mute Raw Video File in `Download/Remotion_Renders/`
+## 7. Duplicate Mute Raw Video File or Scoped Storage Playback/Gallery Error (`Android 11–16`)
 
-**Symptom:** Two MP4 files appear in `Download/Remotion_Renders/` and Android Gallery only shows the silent raw video.
+**Symptom:** Two MP4 files appear in `Download/Remotion_Renders/`, or in-app `Hasil` preview / `Galeri` button fails to open a file written by Termux UID under Android 16 Scoped Storage.
 
-**Fix (`v1.0.3+`):** Update to APK + CLI **`v1.0.3+`**. When `--audio auto` or `--audio <file>` is used, the CLI automatically sends `publishToGallery: false`, muxes audio via FFmpeg, indexes ONLY the final video+audio MP4 via `POST /render/:jobId/publish`, and removes APK's internal raw cache via `DELETE /render/:jobId/cache`.
+**Fix (`v1.2.0+`):**
+1. When `--audio auto` or `--audio <file>` is used, the CLI sends `publishToGallery: false`, muxes audio via FFmpeg, and calls `POST /render/:jobId/publish`.
+2. In APK **`v1.2.0+`**, `RenderOutputPublisher.scanExistingSharedFile()` verifies actual `contentResolver.openInputStream(uri)` readability for the APK's UID; if Android 16 Scoped Storage blocks reading a Termux-owned file, it automatically triggers the CLI's binary stream upload fallback so the APK writes and owns the `MediaStore` entry (`MediaStore.Video` indexed), saves a guaranteed local playable copy (`cacheDir/renders/latest_final.mp4`) for instant in-app **Hasil** playback, and exposes an `androidx.core.content.FileProvider` URI for external **Galeri** players.

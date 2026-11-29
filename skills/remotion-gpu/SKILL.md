@@ -55,15 +55,20 @@ remotion-gpu doctor --json
 Let the user inspect layout, typography, framing, and timing on their actual phone screen before committing to a full-length render:
 
 ```bash
-# Recommended (v1.0.4+): Native Termux zero-proot live-watch preview (auto-opens APK & live-reloads on edit!)
+# Recommended (v1.2.0+): Native Termux zero-proot live-watch preview -> Frame-Gated OpenGL Native Preview Studio in APK!
 remotion-gpu dev --project ~/remotion-studio --comp HelloMograph
 
-# Or open an already-running Remotion Studio / Vite dev server URL:
+# Or connect the APK's Native GPU Preview Engine to an already-running dev server URL:
 remotion-gpu preview http://127.0.0.1:3000 --title "Live Preview"
 
-# Non-fullscreen mode (keeps the slim 34dp URL bar & tab bar visible)
+# Non-fullscreen mode (keeps top studio bar & bottom native media dock permanently visible)
 remotion-gpu preview http://127.0.0.1:3000 --no-fullscreen --title "Live Preview"
 ```
+
+Inside the APK's **Preview** tab (`v1.2.0+`), the user gets:
+- **Frame-Gated OpenGL Native Canvas (`TextureView`)** backed by an offscreen `160 DPI` (`dpr = 1.0`) `VirtualDisplay` — **0% black-tile glitch** and **9x–36x lower GPU tile memory**.
+- **Native Media-Player Timeline Dock**: `-1f` / `+1f` frame step, `Play/Pause` with native Android `MediaPlayer` audio sync, **`⚡ 60fps`** (one-tap Zero-Copy OpenGL Tee to a hardware `MediaCodec` H.264 green-bar cache for locked 60.0 fps playback), and **Fullscreen Media-Player OSD** (auto-hides after 3s, tap screen to toggle).
+- **Dual-Mode (`Live GPU` ↔ `Hasil`)**: Automatically suspends live preview during a full GPU render and automatically plays the finished audio+video MP4 inside the **Hasil** tab as soon as the render completes.
 
 Wait for user confirmation before running a long final render unless the user explicitly asked to render immediately.
 
@@ -134,9 +139,9 @@ When connected to the built-in Stdio JSON-RPC 2.0 MCP server (`remotion-gpu mcp`
 ## Operational Guardrails
 
 - **Native Termux Zero-Proot Bundler (`v1.0.4+`):** Both `remotion-gpu dev` and `remotion-gpu render` automatically bundle directly in Native Node.js Termux using `@remotion/bundler` (`~8.3s` vs `~14.7s` in `proot-distro`) with zero proot syscall overhead. Keep `proot-distro` strictly for glibc Python AI tools (`rembg`, `mediapipe`, `demucs`, `cv2`, `faster-whisper`) — never boot proot for Remotion preview or bundling!
-- **Glitch-Free Live Preview (`v1.0.4+`):** Prefer `remotion-gpu dev --project <dir> --comp <CompId>` over desktop Remotion Studio (`remotion studio`) on mobile — it opens the lightweight `/preview-player` (Play/Pause, Scrubber, Composition selector, SSE auto-reload on file save) on `LAYER_TYPE_NONE` native Adreno GPU WebView with zero black-tile flickering.
-- **Zero duplicate mute files (`v1.0.3+`):** Whenever `--audio auto` or `--audio <file>` is active, `remotion-gpu render` sends `publishToGallery: false` so the APK keeps the raw video-only file strictly in internal cache, muxes the final MP4 with audio via FFmpeg, publishes **only** the final audio+video MP4 via `POST /render/:jobId/publish` to Android Gallery & APK History, and deletes the raw cache via `DELETE /render/:jobId/cache`.
-- **Seamless In-Place APK Updates (`v1.0.3+`):** Release APKs are signed with a persistent GitHub Actions release keystore (`CN=Karisyono`), so upgrades (`v1.0.3 -> v1.0.4+`) install in-place without uninstalling.
+- **Frame-Gated OpenGL Native GPU Preview Engine (`v1.2.0+`):** APK `v1.2.0+` completely eliminates onscreen WebView preview and black-tile glitches. It runs `/render-bridge` inside an offscreen `160 DPI` (`dpr = 1.0`) `VirtualDisplay`, pre-decodes static images once at boot, and performs **Frame-Gated `eglSwapBuffers()`** onto a native Android `TextureView` *only after* `onFrameReady` + `postVisualStateCallback` complete — plus one-tap **`⚡ 60fps` Zero-Copy OpenGL Tee Cache** (`preview_cache.mp4`), native Android `MediaPlayer` audio sync, **Media-Player Fullscreen OSD** (3s auto-hide), and automatic **Hasil Render** in-app playback (`latest_final.mp4` + `FileProvider` external Gallery support).
+- **Zero duplicate mute files (`v1.0.3+`):** Whenever `--audio auto` or `--audio <file>` is active, `remotion-gpu render` sends `publishToGallery: false` so the APK keeps the raw video-only file strictly in internal cache, muxes the final MP4 with audio via FFmpeg, publishes **only** the final audio+video MP4 via `POST /render/:jobId/publish` to Android Gallery & APK History, caches `latest_final.mp4` for instant in-app playback, and deletes the raw cache via `DELETE /render/:jobId/cache`.
+- **Seamless In-Place APK Updates (`v1.0.3+`):** Release APKs are signed with a persistent GitHub Actions release keystore (`CN=Karisyono`), so upgrades (`v1.0.3 -> v1.2.0+`) install in-place without uninstalling.
 - **Never run `termux-media-scan`** on Termux (can hang indefinitely when Termux:API is not foregrounded). The Android APK already indexes the final published render via `MediaStore` / `MediaScannerConnection` in `Download/Remotion_Renders/`.
 - **Strict loopback only:** All traffic stays on `127.0.0.1` (`9797` for APK HTTP/SSE, `3001` for local Remotion bridge). Never expose these ports on `0.0.0.0`.
 - **Prefer Codec2 hardware encoders:** APK `v1.0.1+` automatically prioritizes general-purpose hardware Codec2 (`c2.qti.avc.encoder`, `c2.mtk.*`, `c2.exynos.*`) over legacy `OMX.` and specialized `.cq`/`.hdr` encoders.

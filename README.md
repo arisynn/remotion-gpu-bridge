@@ -24,7 +24,7 @@ Running [Remotion](https://remotion.dev) inside **Termux + `proot-distro`** forc
 | **Typical Render Time** | ~20–25 minutes | **~30–60 seconds (10x–20x faster)** |
 | **Color & Timing Fidelity** | BT.709 CFR | Exact CFR `eglPresentationTimeANDROID` + BT.709 Limited SDR |
 | **Native `delayRender()`** | Yes | **Yes** (`window.remotion_setFrame` native headless globals) |
-| **Live Preview on Phone** | Browser URL / awkward resize | **1-Command Clean 9:16 Live Preview Tab inside APK** |
+| **Live Preview on Phone** | Browser URL / WebView tile glitches | **Frame-Gated OpenGL Native GPU Preview Studio + `⚡ 60fps` Hardware Cache + Media-Player Fullscreen OSD (`0% black glitch`)** |
 
 > **Measured Apples-to-Apples Benchmark (POCO F7 Pro · Android 16 · Adreno 750 · `c2.qti.avc.encoder`):**
 > Same composition: `HelloMograph` (`720x1280 @ 60fps`, `120` frames, 3D `rotateY` card + spring animations + SVG `<Star />`, lightweight scene with no heavy blur/video layers):
@@ -44,10 +44,10 @@ flowchart LR
         MUX["FFmpeg Lossless Mux\n-c:v copy -c:a aac (<0.3s)"]
     end
 
-    subgraph APK["Android APK: Remotion GPU Bridge (Adreno / Mali GPU)"]
+    subgraph APK["Android APK: Remotion GPU Bridge v1.2.0 (Adreno / Mali GPU)"]
         FGS["Foreground Service (specialUse)\nLocal HTTP 127.0.0.1:9797"]
-        PREV["Tab 1: Clean 9:16 Live Preview\nHardware WebView"]
-        VD["Tab 2: GPU Render Engine\nVirtualDisplay (160dpi) + Presentation\n+ Hardware WebView (Fallback: PixelCopy)"]
+        PREV["Tab 1: Frame-Gated OpenGL Preview Studio\n160dpi VirtualDisplay -> OES TextureView\n+ ⚡ 60fps Cache Tee + Hasil MP4 Player"]
+        VD["Tab 2: Minimalist GPU Render Monitor\nVirtualDisplay (160dpi) + Presentation\n+ Expandable Activity Terminal"]
         EGL["EGL14 + GLES20 Zero-Copy OES\neglPresentationTimeANDROID (CFR 60fps)"]
         ENC["Hardware MediaCodec H.264 / HEVC\nBT.709 · 14 Mbps · MediaMuxer"]
         OUT["Downloads/Remotion_Renders\n+ HTTP /artifacts/:jobId Stream"]

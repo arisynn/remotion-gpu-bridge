@@ -30,10 +30,14 @@ Invoke from Termux via:
 am start -a android.intent.action.VIEW -d "remotiongpu://status" com.remotion.gpubridge/.ui.MainActivity
 ```
 
-## 3. Native Remotion Headless Bootstrap (`/render-bridge`) & Clean Dev Preview (`/preview-player`)
+## 3. Native Remotion Headless Bootstrap (`/render-bridge`) & Frame-Gated OpenGL Native Preview Engine (`v1.2.0+`)
 
 - **Zero-Proot Native Termux Bundling (`v1.0.4+`):** `ensureRemotionBundle()` dynamically imports `<project>/node_modules/@remotion/bundler/dist/index.js` directly in Native Node.js Termux (`~8.38s` fresh bundle vs `~14.73s` via `proot-distro` — nearly 2x faster, zero glibc/Chromium needed).
-- **Clean Dev Preview (`remotion-gpu dev`):** Serves `/preview-player` (lightweight full-viewport scaled Remotion canvas + Play/Pause, Scrubber, Composition switcher) and SSE `/__gpu_bridge/live-events` (`event: reload`) so every `.tsx` save in Termux rebuilds natively and reloads the APK Preview tab automatically without heavy desktop Studio chrome or black-tile glitches.
+- **Frame-Gated OpenGL Native GPU Preview Engine (`v1.2.0+`):**
+  - Instead of rendering an onscreen `dpr = 3.0` WebView with CSS `transform: scale()` (which causes `3240x5760` composited layer VRAM spikes and black checkerboard tile evictions on mobile GPUs), `NativeGpuPreviewEngine.kt` normalizes any preview URL (`http://127.0.0.1:3000` or `/preview-player`) to `/render-bridge?mode=preview` and loads it inside an offscreen **160-DPI (`dpr = 1.0`) `VirtualDisplay`** (reducing GPU tile memory by **9x–36x**).
+  - A dedicated `GlPreviewThread` with a single Master `EGLContext` performs **Frame-Gated `eglSwapBuffers()`** onto an onscreen Android `TextureView` *only after* `onFrameReady` (`img.decode()` + `delayRender()`) and `postVisualStateCallback` confirm 100% tile readiness.
+  - **One-Tap `⚡ 60fps` Zero-Copy Dual-Surface OpenGL Tee:** Blits the same OES texture simultaneously to the onscreen `TextureView` and a hardware `MediaCodec` H.264 encoder (`preview_cache.mp4`), filling a green cache bar on the native timeline and playing back at a locked **60.0 fps** with synced native Android `MediaPlayer` audio.
+  - **SSE Hot-Reload:** Listens to `/__gpu_bridge/live-events` (`event: reload`) and automatically refreshes the offscreen `VirtualDisplay` + blits the updated current frame onto the native `TextureView` whenever `.tsx` files are saved in Termux.
 
 To render real Remotion v4 compositions (full React DOM, `<Img>`, `<Audio>`, `delayRender()`, `spring()`, `interpolate()`, SVG, Lottie, WebGL) without Remotion Studio UI chrome:
 
