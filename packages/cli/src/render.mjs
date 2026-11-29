@@ -529,6 +529,8 @@ export async function executeGpuRender(client, opts) {
         "aac",
         "-b:a",
         "192k",
+        "-af",
+        "apad",
         "-movflags",
         "+faststart",
         "-shortest",
@@ -573,20 +575,28 @@ export async function executeGpuRender(client, opts) {
             log(`Indexed final MP4 in Android Gallery -> ${scanRes.outputPath}`);
           } else if (scanRes?.fallbackToUpload) {
             if (isInRemotionRendersDir) {
-              // Move unscanned file out first so MediaStore writes the exact single file without "(1).mp4" duplicate
-              const stagedUpload = path.join(tempDir, "final_upload.mp4");
-              fs.renameSync(outputFile, stagedUpload);
+              // Stage next to the output so the rename also works across Termux's storage mounts.
+              const stageDir = fs.mkdtempSync(path.join(path.dirname(outputFile), ".remotion-gpu-"));
+              const stagedUpload = path.join(stageDir, "final.mp4");
               try {
+                fs.renameSync(outputFile, stagedUpload);
                 publishedInfo = await client.publishFinalBinaryUpload(activeJobId, stagedUpload, {
                   filename: desiredFinalName,
                   hasAudio: Boolean(audioResult.audioFile),
                 });
+                if (!publishedInfo?.publishedToGallery) {
+                  throw new Error("MediaStore did not publish the final MP4");
+                }
+                fs.unlinkSync(stagedUpload);
                 log(`Published final MP4 via MediaStore -> ${publishedInfo.outputPath}`);
               } catch (uploadErr) {
-                if (!fs.existsSync(outputFile) && fs.existsSync(stagedUpload)) {
+                if (fs.existsSync(stagedUpload) && !fs.existsSync(outputFile)) {
                   fs.renameSync(stagedUpload, outputFile);
                 }
                 throw uploadErr;
+              } finally {
+                // If restoring failed, leave the staged copy available for recovery.
+                if (!fs.existsSync(stagedUpload)) fs.rmdirSync(stageDir);
               }
             } else {
               publishedInfo = await client.publishFinalBinaryUpload(activeJobId, outputFile, {
@@ -628,7 +638,7 @@ export async function executeGpuRender(client, opts) {
       outputFile,
       galleryPath: publishedInfo?.outputPath || finalStatus.outputPath || null,
       contentUri: publishedInfo?.contentUri || finalStatus.contentUri || null,
-      publishedToGallery: Boolean(publishedInfo?.publishedToGallery || publishRawToGallery),
+      publishedToGallery: Boolean(publishedInfo?.publishedToGallery || finalStatus.publishedToGallery),
       sizeBytes,
       width,
       height,

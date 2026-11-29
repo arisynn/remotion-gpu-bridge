@@ -106,6 +106,16 @@ class BridgeModelsTest {
     }
 
     @Test
+    fun finalVideoReadyCanBeReportedBeforeGalleryPublication() {
+        val status = JobStatus(state = "completed", finalVideoReady = true)
+        val roundTrip = BridgeJson.decodeFromString<JobStatus>(BridgeJson.encodeToString(status))
+        assertTrue(roundTrip.finalVideoReady)
+        assertFalse(roundTrip.publishedToGallery)
+        val oldStatus = BridgeJson.decodeFromString<JobStatus>("""{"state":"completed"}""")
+        assertFalse(oldStatus.finalVideoReady)
+    }
+
+    @Test
     fun presentationTimeMath_hasZeroCumulativeDriftAtStandardFrameRates() {
         fun ptsNs(frameIndex: Long, fps: Int): Long = (frameIndex * 1_000_000_000L) / fps.toLong()
 

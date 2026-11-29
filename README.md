@@ -44,7 +44,7 @@ flowchart LR
         MUX["FFmpeg Lossless Mux\n-c:v copy -c:a aac (<0.3s)"]
     end
 
-    subgraph APK["Android APK: Remotion GPU Bridge v1.2.0 (Adreno / Mali GPU)"]
+    subgraph APK["Android APK: Remotion GPU Bridge v1.3.0 (Adreno / Mali GPU)"]
         FGS["Foreground Service (specialUse)\nLocal HTTP 127.0.0.1:9797"]
         PREV["Tab 1: Frame-Gated OpenGL Preview Studio\n160dpi VirtualDisplay -> OES TextureView\n+ ⚡ 60fps Cache Tee + Hasil MP4 Player"]
         VD["Tab 2: Minimalist GPU Render Monitor\nVirtualDisplay (160dpi) + Presentation\n+ Expandable Activity Terminal"]
@@ -76,7 +76,7 @@ flowchart LR
 ## 60-Second Quickstart
 
 ### 1. Install the Android Companion APK
-Download the latest signed APK from [**GitHub Releases**](https://github.com/arisynn/remotion-gpu-bridge/releases) and tap to install on Android 8–15 (API 26–35). Open the app once and optionally disable battery optimization so background renders stay smooth.
+Download the latest signed APK from [**GitHub Releases**](https://github.com/arisynn/remotion-gpu-bridge/releases) and tap to install on Android 8–16 (API 26–36). Open the app once and optionally disable battery optimization so background renders stay smooth.
 
 ### 2. Install the `remotion-gpu` CLI in Termux
 ```bash
@@ -124,6 +124,33 @@ remotion-gpu render MyComposition out.mp4 \
 
 ---
 
+## Three-composition demo
+
+From the repository root, install the demo dependencies and start the preview:
+
+```bash
+npm ci --prefix examples/demo-suite
+remotion-gpu dev --project examples/demo-suite --comp Demo1-KineticTypo --no-fullscreen
+```
+
+Tap the composition picker at the top of **Preview**. It shows all three compositions, and a switch returns the timeline to frame 0 and clears the previous preview cache. The APK follows the Android light or dark theme. The same demo opens in a desktop browser at the loopback URL printed by the CLI. Add `--no-open` when running on a machine without the Android companion.
+
+| Composition | Frames | Duration | What it exercises |
+| --- | ---: | ---: | --- |
+| `Demo1-KineticTypo` | 150 | 2.5 s | Spring typography, moving badge, palette changes |
+| `Demo2-Neon3DCard` | 180 | 3 s | CSS perspective and animated SVG |
+| `Demo3-BeatGridCut` | 180 | 3 s | Mirrored 3×3 grid, whip cuts, original 120 BPM soundtrack |
+
+All three are 720×1280 at 60 fps. Remotion composition IDs use hyphens because its ID validator rejects underscores.
+
+On Android, select `Demo3-BeatGridCut` and tap **⚡ 60fps** to test cached playback with native audio. Tap **Live GPU** to return to the live preview at the same frame. Run the final render on the same phone to test automatic **Hasil** playback and **Galeri**:
+
+```bash
+remotion-gpu doctor
+remotion-gpu render Demo3-BeatGridCut beat-grid.mp4 --project examples/demo-suite \
+  --width 720 --height 1280 --fps 60 --frames 180 --audio examples/demo-suite/public/beat-grid.mp3
+```
+
 ## CLI Command Reference
 
 | Command | Description |
@@ -164,11 +191,11 @@ All endpoints bind strictly to `127.0.0.1:9797` (configurable via `REMOTION_GPU_
 
 | Method & Path | Description |
 | :--- | :--- |
-| `GET /health` | Liveness check, `protocolVersion` (`"1.0"`), current bridge state (`idle \| preparing \| rendering \| ...`), and auth requirement. |
-| `GET /device` | Device model, Android API level, GPU renderer (`Adreno` / `Mali`), WebView version, hardware H.264/HEVC encoders, and free storage. |
+| `GET /health` | Liveness check, `protocolVersion` (`"1.0"`), current bridge state (`idle \| preparing \| rendering \| ...`), auth requirement, and credits (`developer`, `instagram`, `github`). |
+| `GET /device` | Device model, Android API level, GPU renderer (`Adreno` / `Mali`), WebView version, hardware H.264/HEVC encoders, free storage, and the same credits as `/health`. |
 | `POST /preview` | Body: `{ "url": "http://127.0.0.1:3000", "title": "Preview", "fullscreen": true }` — opens live preview inside the APK. |
 | `POST /render` | Body: `{ "url", "compositionId", "width", "height", "fps", "totalFrames", "codec", "bitrate", "captureMode", "outputFilename", "publishToGallery", "inputProps" }` → returns `202 Accepted` with `{ "jobId", "outputPath", "downloadUrl" }`. Pass `publishToGallery: false` when muxing audio in CLI to avoid duplicate raw mute files. |
-| `GET /status` | Returns current bridge state and active/last `JobStatus` (`state`, `frame`, `totalFrames`, `pct`, `fpsRate`, `avgFrameMs`, `etaSec`, `outputPath`, `contentUri`, `downloadUrl`, `publishedToGallery`, `hasAudio`, `error`). |
+| `GET /status` | Returns current bridge state and active/last `JobStatus` (`state`, `frame`, `totalFrames`, `pct`, `fpsRate`, `avgFrameMs`, `etaSec`, `outputPath`, `contentUri`, `downloadUrl`, `publishedToGallery`, `finalVideoReady`, `hasAudio`, `error`). |
 | `GET /jobs/:jobId` | Returns `JobStatus` for a specific job ID. |
 | `GET /events` | Server-Sent Events (`text/event-stream`) real-time updates: `job.started`, `job.progress`, `job.completed`, `job.published`, `job.failed`, `job.cancelled`. |
 | `POST /cancel` | Cancels the currently running render job (`POST /jobs/:jobId/cancel` also supported). |
@@ -250,7 +277,7 @@ Skill package contents:
 
 ## Cloud APK Build (Zero Local Android SDK)
 
-You do **not** need Android Studio or Gradle installed on your phone. Pushing to GitHub triggers `.github/workflows/build-apk.yml` (Temurin JDK 17 + Gradle 8.10.2), which runs lint, unit tests, builds Debug & Release APKs, generates SHA-256 checksums, and publishes ready-to-install APKs automatically on every `v*` release tag.
+You do **not** need Android Studio or Gradle installed on your phone. Pushing to GitHub triggers `.github/workflows/build-apk.yml` (Temurin JDK 17 + Gradle 8.10.2), which runs unit tests, builds Debug & Release APKs, generates SHA-256 checksums, and publishes ready-to-install APKs automatically on every `v*` release tag.
 
 ---
 

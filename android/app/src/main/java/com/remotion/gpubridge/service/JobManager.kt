@@ -34,6 +34,9 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.encodeToString
 import java.io.File
+import java.io.InputStream
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -185,32 +188,36 @@ object JobManager {
     }
 
     fun saveLatestPlayableFile(context: Context, sourceFile: File): File? {
-        if (!sourceFile.exists() || sourceFile.length() <= 0L) return null
-        return try {
-            val dest = File(getSafeRendersCacheDir(context), LATEST_PLAYABLE_FILENAME)
-            if (sourceFile.absolutePath != dest.absolutePath) {
-                sourceFile.copyTo(dest, overwrite = true)
-            }
-            dest
-        } catch (t: Throwable) {
-            Log.w(TAG, "Failed saving latest playable cache copy: ${t.message}")
-            null
-        }
+        if (!sourceFile.isFile || sourceFile.length() == 0L) return null
+        val dest = File(getSafeRendersCacheDir(context), LATEST_PLAYABLE_FILENAME)
+        if (sourceFile == dest) return dest
+        return replaceLatestPlayable(dest) { sourceFile.inputStream() }
     }
 
     fun saveLatestPlayableFromUri(context: Context, uriString: String?): File? {
         if (uriString.isNullOrBlank()) return null
+        val dest = File(getSafeRendersCacheDir(context), LATEST_PLAYABLE_FILENAME)
+        return replaceLatestPlayable(dest) {
+            context.applicationContext.contentResolver.openInputStream(android.net.Uri.parse(uriString))
+        }
+    }
+
+    private fun replaceLatestPlayable(dest: File, openSource: () -> InputStream?): File? {
+        var temporary: File? = null
         return try {
-            val dest = File(getSafeRendersCacheDir(context), LATEST_PLAYABLE_FILENAME)
-            context.applicationContext.contentResolver.openInputStream(android.net.Uri.parse(uriString))?.use { input ->
-                dest.outputStream().use { output ->
-                    input.copyTo(output, bufferSize = 64 * 1024)
-                }
-            }
-            if (dest.exists() && dest.length() > 0L) dest else null
-        } catch (t: Throwable) {
-            Log.w(TAG, "Failed copying playable URI to local cache: ${t.message}")
+            val staged = File.createTempFile("latest_final_", ".tmp", dest.parentFile)
+            temporary = staged
+            val bytes = openSource()?.use { input ->
+                staged.outputStream().use { output -> input.copyTo(output, bufferSize = 64 * 1024) }
+            } ?: 0L
+            if (bytes == 0L) return null
+            Files.move(staged.toPath(), dest.toPath(), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
+            dest
+        } catch (t: Exception) {
+            Log.w(TAG, "Failed replacing latest playable video: ${t.message}")
             null
+        } finally {
+            temporary?.delete()
         }
     }
 
@@ -243,7 +250,7 @@ object JobManager {
         hasAudio: Boolean
     ): PublishResponse {
         val appCtx = context.applicationContext
-        saveLatestPlayableFile(appCtx, uploadedFile)
+        val cachedVideo = saveLatestPlayableFile(appCtx, uploadedFile)
         val published = RenderOutputPublisher.publish(appCtx, uploadedFile, desiredFilename)
         try {
             if (uploadedFile.exists()) uploadedFile.delete()
@@ -260,7 +267,8 @@ object JobManager {
             contentUri = published.contentUri,
             bytesWritten = published.bytesWritten,
             hasAudio = hasAudio,
-            publishedToGallery = publishedToGallery
+            publishedToGallery = publishedToGallery,
+            finalVideoReady = cachedVideo != null || publishedToGallery
         )
 
         return PublishResponse(
@@ -308,7 +316,8 @@ object JobManager {
             contentUri = scanned.contentUri,
             bytesWritten = scanned.bytesWritten,
             hasAudio = hasAudio,
-            publishedToGallery = true
+            publishedToGallery = true,
+            finalVideoReady = true
         )
 
         return PublishResponse(
@@ -357,7 +366,8 @@ object JobManager {
         contentUri: String?,
         bytesWritten: Long,
         hasAudio: Boolean,
-        publishedToGallery: Boolean
+        publishedToGallery: Boolean,
+        finalVideoReady: Boolean
     ) {
         val existing = getJobStatus(jobId) ?: JobStatus(
             ok = true,
@@ -373,6 +383,7 @@ object JobManager {
             contentUri = contentUri,
             bytesWritten = if (bytesWritten > 0L) bytesWritten else existing.bytesWritten,
             publishedToGallery = publishedToGallery,
+            finalVideoReady = finalVideoReady,
             hasAudio = hasAudio,
             error = null
         )
@@ -707,7 +718,7 @@ object JobManager {
             val finalFps = round2(req.totalFrames / totalElapsedSec.coerceAtLeast(0.01))
 
             if (req.publishToGallery) {
-                saveLatestPlayableFile(appContext, artifactFile)
+                val cachedVideo = saveLatestPlayableFile(appContext, artifactFile)
                 val published = RenderOutputPublisher.publish(appContext, artifactFile, req.outputFilename)
                 val completed = _statusFlow.value.copy(
                     ok = true,
@@ -721,7 +732,9 @@ object JobManager {
                     contentUri = published.contentUri,
                     downloadUrl = downloadUrl,
                     bytesWritten = published.bytesWritten,
-                    publishedToGallery = true,
+                    publishedToGallery = !published.contentUri.isNullOrBlank() ||
+                        published.displayPath.contains(RenderOutputPublisher.SUBDIR_NAME),
+                    finalVideoReady = cachedVideo != null || !published.contentUri.isNullOrBlank(),
                     hasAudio = false,
                     error = null
                 )

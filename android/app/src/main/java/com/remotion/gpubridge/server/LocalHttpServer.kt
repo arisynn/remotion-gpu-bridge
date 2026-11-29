@@ -3,6 +3,7 @@ package com.remotion.gpubridge.server
 import android.content.Context
 import android.os.SystemClock
 import android.util.Log
+import com.remotion.gpubridge.BuildConfig
 import com.remotion.gpubridge.device.HardwareProbe
 import com.remotion.gpubridge.model.BridgeJson
 import com.remotion.gpubridge.model.JobStatus
@@ -80,12 +81,13 @@ class LocalHttpServer(
             val payload = HealthResponse(
                 ok = true,
                 service = "remotion-gpu-bridge",
-                version = VERSION,
+                version = BuildConfig.VERSION_NAME,
                 protocolVersion = PROTOCOL_VERSION,
                 state = status.state,
                 uptimeSec = uptimeSec,
                 developer = "Karisyono",
                 instagram = "@kryn.yon",
+                github = "arisynn/remotion-gpu-bridge",
                 authRequired = authRequired
             )
             return withLoopbackCors(
@@ -490,6 +492,7 @@ class LocalHttpServer(
         val uptimeSec: Long,
         val developer: String,
         val instagram: String,
+        val github: String,
         val authRequired: Boolean
     )
 
@@ -522,7 +525,6 @@ class LocalHttpServer(
         private const val TAG = "LocalHttpServer"
         private const val LOOPBACK_HOST = "127.0.0.1"
         private const val MIME_JSON = "application/json; charset=utf-8"
-        private const val VERSION = "1.2.0"
         private const val PROTOCOL_VERSION = "1.0"
         private val LOOPBACK_ORIGIN_REGEX = Regex("^http://(127\\.0\\.0\\.1|localhost)(:\\d{1,5})?$")
 

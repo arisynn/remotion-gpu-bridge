@@ -12,7 +12,7 @@ import { executeGpuRender } from "./render.mjs";
 
 const MCP_SERVER_INFO = Object.freeze({
   name: "remotion-gpu-bridge",
-  version: "1.2.0",
+  version: "1.3.0",
 });
 
 const MCP_PROTOCOL_VERSION = "2024-11-05";

@@ -446,6 +446,7 @@ export function normalizeJobStatus(raw) {
     contentUri: job.contentUri ?? null,
     downloadUrl: job.downloadUrl ?? null,
     publishedToGallery: Boolean(job.publishedToGallery),
+    finalVideoReady: Boolean(job.finalVideoReady ?? job.publishedToGallery),
     hasAudio: Boolean(job.hasAudio),
     error: job.error ?? null,
   };

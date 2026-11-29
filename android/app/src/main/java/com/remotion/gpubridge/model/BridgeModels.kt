@@ -89,6 +89,7 @@ data class JobStatus(
     val downloadUrl: String? = null,
     val bytesWritten: Long = 0L,
     val publishedToGallery: Boolean = false,
+    val finalVideoReady: Boolean = false,
     val hasAudio: Boolean = false,
     val error: String? = null
 )
@@ -118,7 +119,8 @@ data class DeviceInfoResponse(
     val outputDir: String,
     val freeBytes: Long,
     val developer: String = "Karisyono",
-    val instagram: String = "@kryn.yon"
+    val instagram: String = "@kryn.yon",
+    val github: String = "arisynn/remotion-gpu-bridge"
 )
 
 val BridgeJson: Json = Json {

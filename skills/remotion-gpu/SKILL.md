@@ -65,10 +65,12 @@ remotion-gpu preview http://127.0.0.1:3000 --title "Live Preview"
 remotion-gpu preview http://127.0.0.1:3000 --no-fullscreen --title "Live Preview"
 ```
 
-Inside the APK's **Preview** tab (`v1.2.0+`), the user gets:
+In the APK's **Preview** tab, the v1.3.0 composition picker opens from the top bar. The selected composition loads at frame 0 and replaces the old cache. The APK follows the Android light or dark theme. Use the [three-composition demo](../../README.md#three-composition-demo) to check switching and native audio.
+
+The preview pipeline provides:
 - **Frame-Gated OpenGL Native Canvas (`TextureView`)** backed by an offscreen `160 DPI` (`dpr = 1.0`) `VirtualDisplay` — **0% black-tile glitch** and **9x–36x lower GPU tile memory**.
-- **Native Media-Player Timeline Dock**: `-1f` / `+1f` frame step, `Play/Pause` with native Android `MediaPlayer` audio sync, **`⚡ 60fps`** (one-tap Zero-Copy OpenGL Tee to a hardware `MediaCodec` H.264 green-bar cache for locked 60.0 fps playback), and **Fullscreen Media-Player OSD** (auto-hides after 3s, tap screen to toggle).
-- **Dual-Mode (`Live GPU` ↔ `Hasil`)**: Automatically suspends live preview during a full GPU render and automatically plays the finished audio+video MP4 inside the **Hasil** tab as soon as the render completes.
+- **Native Media-Player Timeline Dock**: `-1f` / `+1f` frame step, `Play/Pause` with native Android `MediaPlayer` audio sync, **`⚡ 60fps`** (one-tap Zero-Copy OpenGL Tee to a hardware `MediaCodec` H.264 cache at the composition frame rate), and **Fullscreen Media-Player OSD** (auto-hides after 3s, tap screen to toggle).
+- **Dual-Mode (`Live GPU` ↔ `Hasil`)**: Automatically suspends live preview during a full GPU render and opens the finished MP4 in **Hasil** when the activity is in the foreground.
 
 Wait for user confirmation before running a long final render unless the user explicitly asked to render immediately.
 
@@ -139,7 +141,7 @@ When connected to the built-in Stdio JSON-RPC 2.0 MCP server (`remotion-gpu mcp`
 ## Operational Guardrails
 
 - **Native Termux Zero-Proot Bundler (`v1.0.4+`):** Both `remotion-gpu dev` and `remotion-gpu render` automatically bundle directly in Native Node.js Termux using `@remotion/bundler` (`~8.3s` vs `~14.7s` in `proot-distro`) with zero proot syscall overhead. Keep `proot-distro` strictly for glibc Python AI tools (`rembg`, `mediapipe`, `demucs`, `cv2`, `faster-whisper`) — never boot proot for Remotion preview or bundling!
-- **Frame-Gated OpenGL Native GPU Preview Engine (`v1.2.0+`):** APK `v1.2.0+` completely eliminates onscreen WebView preview and black-tile glitches. It runs `/render-bridge` inside an offscreen `160 DPI` (`dpr = 1.0`) `VirtualDisplay`, pre-decodes static images once at boot, and performs **Frame-Gated `eglSwapBuffers()`** onto a native Android `TextureView` *only after* `onFrameReady` + `postVisualStateCallback` complete — plus one-tap **`⚡ 60fps` Zero-Copy OpenGL Tee Cache** (`preview_cache.mp4`), native Android `MediaPlayer` audio sync, **Media-Player Fullscreen OSD** (3s auto-hide), and automatic **Hasil Render** in-app playback (`latest_final.mp4` + `FileProvider` external Gallery support).
+- **Frame-Gated OpenGL Native GPU Preview Engine (`v1.2.0+`):** APK `v1.2.0+` completely eliminates onscreen WebView preview and black-tile glitches. It runs `/render-bridge` inside an offscreen `160 DPI` (`dpr = 1.0`) `VirtualDisplay`, pre-decodes static images once at boot, and performs **Frame-Gated `eglSwapBuffers()`** onto a native Android `TextureView` *only after* `onFrameReady` + `postVisualStateCallback` complete — plus one-tap **`⚡ 60fps` Zero-Copy OpenGL Tee Cache** (a per-composition MP4 in private cache), native Android `MediaPlayer` audio sync, **Media-Player Fullscreen OSD** (3s auto-hide), and automatic **Hasil Render** in-app playback (`latest_final.mp4` + `FileProvider` external Gallery support).
 - **Zero duplicate mute files (`v1.0.3+`):** Whenever `--audio auto` or `--audio <file>` is active, `remotion-gpu render` sends `publishToGallery: false` so the APK keeps the raw video-only file strictly in internal cache, muxes the final MP4 with audio via FFmpeg, publishes **only** the final audio+video MP4 via `POST /render/:jobId/publish` to Android Gallery & APK History, caches `latest_final.mp4` for instant in-app playback, and deletes the raw cache via `DELETE /render/:jobId/cache`.
 - **Seamless In-Place APK Updates (`v1.0.3+`):** Release APKs are signed with a persistent GitHub Actions release keystore (`CN=Karisyono`), so upgrades (`v1.0.3 -> v1.2.0+`) install in-place without uninstalling.
 - **Never run `termux-media-scan`** on Termux (can hang indefinitely when Termux:API is not foregrounded). The Android APK already indexes the final published render via `MediaStore` / `MediaScannerConnection` in `Download/Remotion_Renders/`.

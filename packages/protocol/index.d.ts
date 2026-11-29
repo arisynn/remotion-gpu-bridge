@@ -81,6 +81,11 @@ export interface HealthResponse {
   authRequired?: boolean;
   activeJobId?: string | null;
   uptimeMs?: number;
+  version?: string;
+  uptimeSec?: number;
+  developer?: string;
+  instagram?: string;
+  github?: string;
 }
 
 export interface HardwareEncoderInfo {
@@ -107,6 +112,9 @@ export interface DeviceInfoResponse {
   thermalStatus?: string;
   freeStorageBytes?: number;
   outputDirectory?: string;
+  developer?: string;
+  instagram?: string;
+  github?: string;
 }
 
 export interface PreviewRequest {
@@ -168,6 +176,7 @@ export interface JobStatus {
   contentUri?: string | null;
   downloadUrl?: string | null;
   publishedToGallery?: boolean;
+  finalVideoReady?: boolean;
   hasAudio?: boolean;
   error?: string | null;
 }
@@ -188,6 +197,7 @@ export interface BridgeInitResult {
   version: string;
   mode: "render" | "preview";
   compositionId: string | null;
+  compositions: string[];
   width: number;
   height: number;
   fps: number;

@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { runInNewContext } from "node:vm";
 import { startBridgeServer } from "../server.mjs";
 
 test("bridge-web serves /render-bridge with native Remotion globals and blocks path traversal", async () => {
@@ -70,4 +71,60 @@ test("bridge-web serves /render-bridge with native Remotion globals and blocks p
     await started.close();
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
+});
+
+test("preview preserves all composition names captured in evaluation mode", async () => {
+  const names = ["Portrait", "Landscape", "BeatGrid"];
+  let mode;
+  const transitions = [];
+  const ready = [];
+  const window = {
+    location: new URL("http://127.0.0.1:3001/render-bridge?mode=preview&comp=Landscape"),
+    __REMOTION_GPU_BRIDGE_CONFIG__: { mode: "preview", compositionId: "Landscape" },
+    remotion_setFrame() {},
+    remotion_staticFiles: [{ src: "/public/beat.mp3" }],
+    remotion_getCompositionNames: () => (mode === "evaluation" ? names : ["Landscape"]),
+    remotion_calculateComposition: async id => {
+      assert.equal(mode, "evaluation");
+      assert.equal(id, "Landscape");
+      return { width: 1280, height: 720, fps: 30, durationInFrames: 45 };
+    },
+    remotion_setBundleMode: next => {
+      mode = next.type;
+      transitions.push(mode);
+      if (mode === "composition") window.remotion_setFrame = () => {};
+    },
+    dispatchEvent() {},
+    addEventListener() {},
+    AndroidGpuBridge: { onBridgeReady: json => ready.push(JSON.parse(json)) },
+  };
+  const attrs = new Map();
+  const document = {
+    readyState: "loading",
+    documentElement: { style: {}, getAttribute: () => null },
+    body: { style: {} },
+    getElementById: () => null,
+    querySelector: selector => selector === 'meta[name="viewport"]'
+      ? { setAttribute: (name, value) => attrs.set(name, value) }
+      : null,
+  };
+  const source = fs.readFileSync(new URL("../bridge-client.js", import.meta.url), "utf8");
+  runInNewContext(source, {
+    window, document, performance, URL, CustomEvent, setTimeout, clearTimeout, console,
+    requestAnimationFrame: callback => setImmediate(callback),
+  });
+
+  const bridge = window.__REMOTION_GPU_BRIDGE__;
+  const first = bridge.init({ mode: "preview", compositionId: "Landscape" });
+  assert.equal(bridge.init({ mode: "preview", compositionId: "Portrait" }), first);
+  const meta = await first;
+
+  assert.deepEqual(transitions, ["evaluation", "composition"]);
+  assert.deepEqual([...meta.compositions], names);
+  assert.deepEqual([...bridge.getState().compositions], names);
+  assert.deepEqual(ready[0].compositions, names);
+  assert.equal(meta.compositionId, "Landscape");
+  assert.deepEqual([meta.width, meta.height, meta.fps, meta.totalFrames], [1280, 720, 30, 45]);
+  assert.match(attrs.get("content"), /^width=1280,/);
+  assert.equal(meta.audioUrl, null, "unused bundled audio belongs to a different composition");
 });

@@ -50,23 +50,23 @@ import com.remotion.gpubridge.device.HardwareProbe
 import com.remotion.gpubridge.encode.ColorProfile
 import com.remotion.gpubridge.encode.EglEncoderCore
 import com.remotion.gpubridge.encode.HardwareVideoEncoder
-import com.remotion.gpubridge.model.RenderRequest
 import com.remotion.gpubridge.service.JobManager
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONObject
 import java.io.File
@@ -99,6 +99,7 @@ data class PreviewEngineState(
     val liveFps: Double = 0.0,
     val lastFrameMs: Double = 0.0,
     val isCacheReady: Boolean = false,
+    val isCacheSelected: Boolean = false,
     val isPlayingCached60Fps: Boolean = false,
     val cacheProgressPct: Int = 0,
     val cachedVideoPath: String? = null,
@@ -115,7 +116,7 @@ data class PreviewEngineState(
  *   `onFrameReady` (`img.decode()` + `delayRender()`) and `postVisualStateCallback` confirm 100%
  *   tile completion — making black checkerboard tiles physically impossible on screen.
  * - Supports one-tap **Zero-Copy Dual-Surface OpenGL Tee** into a hardware H.264 `MediaCodec`
- *   cache (`preview_cache.mp4`) for locked 60.0 fps playback with native Android [MediaPlayer] audio sync.
+ *   cache at the composition frame rate with native Android [MediaPlayer] audio sync.
  */
 class NativeGpuPreviewEngine(
     private val context: Context
@@ -163,7 +164,7 @@ class NativeGpuPreviewEngine(
     private var virtualSurface: Surface? = null
     private var virtualDisplay: VirtualDisplay? = null
     private var presentation: OffscreenPreviewPresentation? = null
-    private var offscreenWebView: WebView? = null
+    @Volatile private var offscreenWebView: WebView? = null
 
     private val surfaceFrameSeq = AtomicLong(0L)
     private val visualStateSeq = AtomicLong(1L)
@@ -174,6 +175,8 @@ class NativeGpuPreviewEngine(
     private val surfaceArrivalRef = AtomicReference<CompletableDeferred<Unit>?>(null)
 
     private var connectJob: Job? = null
+    private var cacheJob: Job? = null
+    private var cacheCleanupJob: Job? = null
     private var playOrScrubJob: Job? = null
     private var pendingScrubFrame: Int? = null
 
@@ -218,60 +221,64 @@ class NativeGpuPreviewEngine(
      * Connects (or reconnects) the offscreen 160-DPI VirtualDisplay GPU engine to a Termux
      * `remotion-gpu dev` or `/render-bridge` URL and renders the current frame onto the TextureView.
      */
-    fun connect(rawUrl: String? = null, requestedCompositionId: String? = null) {
+    fun connect(rawUrl: String? = null, requestedCompositionId: String? = null, frame: Int? = null) {
         if (released.get()) return
         pause()
+        connectJob?.cancel()
+        destroyOffscreenPage()
 
-        val targetInput = rawUrl?.trim()?.takeIf { it.isNotEmpty() } ?: _stateFlow.value.serverOrigin
-        val (origin, bridgeUrl, compFromUrl) = normalizePreviewEndpoint(
-            targetInput,
-            requestedCompositionId ?: _stateFlow.value.compositionId.takeIf { it != "Main" }
+        val previous = _stateFlow.value
+        val targetInput = rawUrl?.trim()?.takeIf { it.isNotEmpty() } ?: previous.serverOrigin
+        val selected = requestedCompositionId ?: previous.compositionId.takeIf {
+            rawUrl == null && (previous.compositions.isNotEmpty() || it != "Main")
+        }
+        val (origin, bridgeUrl, compId) = normalizePreviewEndpoint(targetInput, selected)
+        val sameProject = origin == previous.serverOrigin && rawUrl == null
+        val sameComposition = sameProject && compId == previous.compositionId
+
+        // Clearing the old cache before the new page is loaded also drops it from the player.
+        previous.cachedVideoPath?.let { File(it).delete() }
+        releaseNativeAudio()
+        _stateFlow.value = previous.copy(
+            connectionState = "connecting",
+            serverOrigin = origin,
+            renderBridgeUrl = bridgeUrl,
+            compositionId = compId.orEmpty(),
+            compositions = if (sameProject) previous.compositions else emptyList(),
+            currentFrame = frame ?: previous.currentFrame.takeIf { sameComposition } ?: 0,
+            isPlaying = false,
+            hasAudio = false,
+            audioUrl = null,
+            audioStartSec = 0.0,
+            liveFps = 0.0,
+            lastFrameMs = 0.0,
+            isCacheReady = false,
+            isCacheSelected = false,
+            isPlayingCached60Fps = false,
+            cacheProgressPct = 0,
+            cachedVideoPath = null,
+            statusText = "Memuat preview…",
+            errorMessage = null
         )
 
-        connectJob?.cancel()
         connectJob = engineScope.launch {
             try {
-                _stateFlow.value = _stateFlow.value.copy(
-                    connectionState = "connecting",
-                    serverOrigin = origin,
-                    renderBridgeUrl = bridgeUrl,
-                    isCacheReady = false,
-                    isPlayingCached60Fps = false,
-                    cacheProgressPct = 0,
-                    cachedVideoPath = null,
-                    statusText = "Menghubungkan ke GPU Preview ($origin)...",
-                    errorMessage = null
-                )
-
-                val initialW = _stateFlow.value.compWidth.coerceAtLeast(320)
-                val initialH = _stateFlow.value.compHeight.coerceAtLeast(320)
-                prepareOffscreenVirtualDisplay(
-                    url = bridgeUrl,
-                    compId = compFromUrl ?: requestedCompositionId ?: _stateFlow.value.compositionId,
-                    width = initialW,
-                    height = initialH
-                )
-
-                val targetFrame = _stateFlow.value.currentFrame.coerceIn(
-                    0,
-                    (_stateFlow.value.totalFrames - 1).coerceAtLeast(0)
-                )
-                renderAndBlitSingleFrame(targetFrame, fastPreview = false)
-
+                prepareOffscreenVirtualDisplay(bridgeUrl, previous.compWidth, previous.compHeight)
+                val metadata = _stateFlow.value
+                renderAndBlitSingleFrame(metadata.currentFrame, fastPreview = false)
                 _stateFlow.value = _stateFlow.value.copy(
                     connectionState = "ready",
-                    statusText = "Preview GPU siap (${_stateFlow.value.compWidth}x${_stateFlow.value.compHeight} @ ${_stateFlow.value.fps}fps)"
+                    statusText = "Preview GPU siap (${metadata.compWidth}×${metadata.compHeight} @ ${metadata.fps}fps)"
                 )
             } catch (ce: CancellationException) {
                 throw ce
             } catch (t: Throwable) {
-                val msg = t.message ?: "Tidak dapat terhubung ke server Termux"
-                Log.w(TAG, "NativeGpuPreviewEngine connect failed: $msg")
+                val message = t.message ?: "Server preview belum aktif"
+                Log.w(TAG, "NativeGpuPreviewEngine connect failed: $message")
                 _stateFlow.value = _stateFlow.value.copy(
                     connectionState = "error",
-                    isPlaying = false,
-                    statusText = "Server preview belum aktif di $origin.\nJalankan 'remotion-gpu dev' di Termux lalu ketuk Reload.",
-                    errorMessage = msg
+                    statusText = "Gagal memuat preview di $origin.\n$message",
+                    errorMessage = message
                 )
             }
         }
@@ -279,15 +286,7 @@ class NativeGpuPreviewEngine(
 
     fun selectComposition(compositionId: String) {
         if (compositionId.isBlank() || compositionId == _stateFlow.value.compositionId) return
-        _stateFlow.value = _stateFlow.value.copy(
-            compositionId = compositionId,
-            currentFrame = 0,
-            isCacheReady = false,
-            isPlayingCached60Fps = false,
-            cacheProgressPct = 0,
-            cachedVideoPath = null
-        )
-        connect(_stateFlow.value.serverOrigin, requestedCompositionId = compositionId)
+        connect(requestedCompositionId = compositionId, frame = 0)
     }
 
     fun togglePlayPause() {
@@ -302,26 +301,27 @@ class NativeGpuPreviewEngine(
     fun play() {
         if (released.get()) return
         val st = _stateFlow.value
-        if (st.connectionState != "ready" && !st.isCacheReady) {
-            connect(st.serverOrigin, st.compositionId.takeIf { it.isNotBlank() })
+        if (st.connectionState == "connecting" || st.connectionState == "caching") return
+        if (st.connectionState != "ready") {
+            connect()
             return
         }
         if (st.isPlaying) return
 
         // If 60fps hardware cache is ready, signal UI to play cachedVideoPath in hardware VideoView
         // while we synchronize native audio!
-        if (st.isCacheReady && !st.cachedVideoPath.isNullOrBlank() && File(st.cachedVideoPath).exists()) {
+        if (st.isCacheSelected && st.cachedVideoPath?.let { File(it).isFile } == true) {
             _stateFlow.value = st.copy(
                 isPlaying = true,
                 isPlayingCached60Fps = true,
                 statusText = "Memutar Cache 60fps"
             )
-            startNativeAudioAtFrame(st.currentFrame)
             return
         }
 
         _stateFlow.value = st.copy(
             isPlaying = true,
+            isCacheSelected = false,
             isPlayingCached60Fps = false,
             statusText = "Live GPU Stream"
         )
@@ -347,11 +347,10 @@ class NativeGpuPreviewEngine(
                         totalFrames = total
                     )
 
-                    if (nextFrame < _stateFlow.value.currentFrame && _stateFlow.value.currentFrame > total - 10) {
-                        // Looped around to frame 0; resync audio clock
-                        startFrame = 0
-                        wallStartMs = SystemClock.elapsedRealtime()
-                        seekNativeAudioToFrame(0, keepPlaying = true)
+                    if (nextFrame < _stateFlow.value.currentFrame) {
+                        startFrame = nextFrame
+                        wallStartMs = nowMs
+                        seekNativeAudioToFrame(nextFrame, keepPlaying = true)
                     }
 
                     val t0 = SystemClock.elapsedRealtime()
@@ -396,7 +395,21 @@ class NativeGpuPreviewEngine(
     fun pause() {
         playOrScrubJob?.cancel()
         playOrScrubJob = null
+        pendingScrubFrame = null
+        val caching = cacheJob?.isActive == true && _stateFlow.value.connectionState == "caching"
+        cacheJob?.let {
+            cacheCleanupJob = it
+            it.cancel()
+        }
+        cacheJob = null
         pauseNativeAudio()
+        if (caching) {
+            _stateFlow.value = _stateFlow.value.copy(
+                connectionState = "ready",
+                cacheProgressPct = 0,
+                statusText = "Cache 60fps dibatalkan"
+            )
+        }
         if (_stateFlow.value.isPlaying || _stateFlow.value.isPlayingCached60Fps) {
             _stateFlow.value = _stateFlow.value.copy(
                 isPlaying = false,
@@ -452,6 +465,8 @@ class NativeGpuPreviewEngine(
                         currentFrame = target,
                         lastFrameMs = dt.toDouble()
                     )
+                } catch (ce: CancellationException) {
+                    throw ce
                 } catch (t: Throwable) {
                     Log.w(TAG, "Scrub frame $target warning: ${t.message}")
                 }
@@ -468,12 +483,43 @@ class NativeGpuPreviewEngine(
     fun toggleMute() {
         val nextMuted = !_stateFlow.value.isMuted
         _stateFlow.value = _stateFlow.value.copy(isMuted = nextMuted)
-        try {
-            val vol = if (nextMuted) 0f else audioVolume
-            audioPlayer?.setVolume(vol, vol)
-        } catch (_: Throwable) {
-            // Ignore
+        if (isAudioPrepared) {
+            val volume = if (nextMuted) 0f else audioVolume
+            runCatching { audioPlayer?.setVolume(volume, volume) }
         }
+        if (nextMuted) {
+            pauseNativeAudio()
+        } else if (_stateFlow.value.isPlaying && !_stateFlow.value.isPlayingCached60Fps) {
+            startNativeAudioAtFrame(_stateFlow.value.currentFrame)
+        }
+    }
+
+    fun useLivePreview() {
+        if (!_stateFlow.value.isCacheSelected) return
+        pause()
+        val state = _stateFlow.value
+        _stateFlow.value = state.copy(isCacheSelected = false)
+        if (state.connectionState == "ready") seekToFrame(state.currentFrame)
+    }
+
+    fun setCachedPosition(frame: Int) {
+        val state = _stateFlow.value
+        if (state.isCacheReady) {
+            _stateFlow.value = state.copy(currentFrame = frame.coerceIn(0, state.totalFrames - 1))
+        }
+    }
+
+    fun discardPreviewCache() {
+        pause()
+        val state = _stateFlow.value
+        state.cachedVideoPath?.let { File(it).delete() }
+        _stateFlow.value = state.copy(
+            isCacheReady = false,
+            isCacheSelected = false,
+            cachedVideoPath = null,
+            cacheProgressPct = 0
+        )
+        if (state.connectionState == "ready") seekToFrame(state.currentFrame)
     }
 
     /**
@@ -481,9 +527,10 @@ class NativeGpuPreviewEngine(
      * inside MainActivity's hardware VideoView.
      */
     fun syncAudioWithCachedVideo(videoPositionMs: Int, isVideoPlaying: Boolean) {
+        if (!_stateFlow.value.isPlayingCached60Fps) return
         val fps = _stateFlow.value.fps.coerceAtLeast(1)
         val total = _stateFlow.value.totalFrames.coerceAtLeast(1)
-        val estFrame = ((videoPositionMs * fps) / 1000).coerceIn(0, total - 1)
+        val estFrame = (videoPositionMs.toLong() * fps / 1000).toInt().coerceIn(0, total - 1)
         if (_stateFlow.value.currentFrame != estFrame) {
             _stateFlow.value = _stateFlow.value.copy(
                 currentFrame = estFrame,
@@ -501,10 +548,10 @@ class NativeGpuPreviewEngine(
 
         val targetAudioMs = (videoPositionMs + (_stateFlow.value.audioStartSec * 1000.0)).roundToInt().coerceAtLeast(0)
         try {
-            if (isVideoPlaying) {
+            if (isVideoPlaying && targetAudioMs < player.duration) {
                 val diff = abs(player.currentPosition - targetAudioMs)
                 if (diff > 180) {
-                    player.seekTo(targetAudioMs)
+                    player.seekTo(targetAudioMs.toLong(), MediaPlayer.SEEK_CLOSEST)
                 }
                 if (!player.isPlaying) {
                     player.start()
@@ -525,63 +572,53 @@ class NativeGpuPreviewEngine(
     fun build60FpsPreviewCache() {
         if (released.get()) return
         val st = _stateFlow.value
-        if (st.connectionState == "caching") return
-
-        // If cache is already built, immediately play it at 60fps!
-        if (st.isCacheReady && !st.cachedVideoPath.isNullOrBlank() && File(st.cachedVideoPath).exists()) {
-            pause()
-            play()
+        if (st.connectionState != "ready" || cacheJob?.isActive == true) return
+        if (st.isCacheReady && st.cachedVideoPath?.let { File(it).isFile } == true) {
+            if (!st.isPlayingCached60Fps) {
+                pause()
+                _stateFlow.value = _stateFlow.value.copy(isCacheSelected = true)
+                play()
+            }
             return
         }
 
         pause()
-        connectJob?.cancel()
-        connectJob = engineScope.launch {
+        val previousCache = cacheCleanupJob
+        cacheJob = engineScope.launch {
+            withContext(NonCancellable) { previousCache?.join() }
+            coroutineContext.ensureActive()
             var cacheEncoder: PreviewCacheTeeEncoder? = null
+            var cacheFile: File? = null
             try {
-                if (_stateFlow.value.connectionState != "ready" || offscreenWebView == null) {
-                    val (origin, bridgeUrl, compFromUrl) = normalizePreviewEndpoint(
-                        _stateFlow.value.serverOrigin,
-                        _stateFlow.value.compositionId
-                    )
-                    _stateFlow.value = _stateFlow.value.copy(
-                        connectionState = "connecting",
-                        serverOrigin = origin,
-                        renderBridgeUrl = bridgeUrl,
-                        statusText = "Menyiapkan komposisi untuk Cache 60fps..."
-                    )
-                    prepareOffscreenVirtualDisplay(
-                        url = bridgeUrl,
-                        compId = compFromUrl ?: _stateFlow.value.compositionId,
-                        width = _stateFlow.value.compWidth,
-                        height = _stateFlow.value.compHeight
-                    )
-                }
-
                 val compW = _stateFlow.value.compWidth
                 val compH = _stateFlow.value.compHeight
                 val fps = _stateFlow.value.fps.coerceIn(1, 120)
                 val total = _stateFlow.value.totalFrames.coerceAtLeast(1)
 
                 // Compute clean 540p even dimensions (e.g. 540x960 for 1080x1920) for super-fast hardware encoding
-                val scale = if (maxOf(compW, compH) > 1280) 0.5f else 0.75f
+                val scale = (960.0 / maxOf(compW, compH)).coerceAtMost(1.0)
                 val (cacheW, cacheH) = ColorProfile.validateEvenDimensions(
-                    (compW * scale).roundToInt().coerceAtLeast(320),
-                    (compH * scale).roundToInt().coerceAtLeast(320)
+                    (compW * scale).roundToInt().coerceAtLeast(2),
+                    (compH * scale).roundToInt().coerceAtLeast(2)
                 )
-                val cacheFile = File(JobManager.getSafeRendersCacheDir(appContext), JobManager.PREVIEW_CACHE_FILENAME)
-                if (cacheFile.exists()) cacheFile.delete()
+                val output = File.createTempFile(
+                    "preview_cache_", ".mp4", JobManager.getSafeRendersCacheDir(appContext)
+                )
+                cacheFile = output
 
                 _stateFlow.value = _stateFlow.value.copy(
                     connectionState = "caching",
                     isCacheReady = false,
+                    isCacheSelected = false,
                     isPlayingCached60Fps = false,
                     cacheProgressPct = 1,
                     statusText = "Merender Cache 60fps (${cacheW}x${cacheH})..."
                 )
 
-                cacheEncoder = runOnGlThread {
-                    PreviewCacheTeeEncoder(cacheFile, cacheW, cacheH, fps)
+                withContext(NonCancellable) {
+                    cacheEncoder = runOnGlThread {
+                        PreviewCacheTeeEncoder(output, cacheW, cacheH, fps)
+                    }
                 }
 
                 val tStart = SystemClock.elapsedRealtime()
@@ -609,37 +646,39 @@ class NativeGpuPreviewEngine(
 
                 runOnGlThread {
                     cacheEncoder?.finish()
-                    cacheEncoder?.release()
                 }
-                cacheEncoder = null
 
                 _stateFlow.value = _stateFlow.value.copy(
                     connectionState = "ready",
                     currentFrame = 0,
                     isCacheReady = true,
+                    isCacheSelected = true,
                     cacheProgressPct = 100,
-                    cachedVideoPath = cacheFile.absolutePath,
+                    cachedVideoPath = output.absolutePath,
                     statusText = "Cache 60fps siap (${cacheW}x${cacheH} @ ${fps}fps)"
                 )
 
-                // Automatically start locked 60fps playback as soon as cache finishes!
+                // Keep the completed file until a reload or composition switch.
+                cacheFile = null
                 play()
             } catch (ce: CancellationException) {
-                runOnGlThreadSafely { cacheEncoder?.release() }
-                _stateFlow.value = _stateFlow.value.copy(
-                    connectionState = if (offscreenWebView != null) "ready" else "standby",
-                    cacheProgressPct = 0,
-                    statusText = "Cache 60fps dibatalkan"
-                )
                 throw ce
             } catch (t: Throwable) {
-                runOnGlThreadSafely { cacheEncoder?.release() }
                 Log.e(TAG, "Failed building 60fps preview cache", t)
+                JobManager.appendLog("Gagal membuat cache preview: ${t.message}")
                 _stateFlow.value = _stateFlow.value.copy(
                     connectionState = if (offscreenWebView != null) "ready" else "error",
                     cacheProgressPct = 0,
                     statusText = "Gagal membuat Cache 60fps: ${t.message}"
                 )
+            } finally {
+                runOnGlThreadSafely {
+                    try {
+                        cacheEncoder?.release()
+                    } finally {
+                        cacheFile?.delete()
+                    }
+                }
             }
         }
     }
@@ -649,17 +688,24 @@ class NativeGpuPreviewEngine(
         connectJob?.cancel()
         pause()
         releaseNativeAudio()
+        _stateFlow.value.cachedVideoPath?.let { File(it).delete() }
         teardownOffscreenVirtualDisplay()
         engineScope.cancel()
 
         val handler = glHandler
         val thread = glThread
-        glHandler = null
-        glThread = null
         if (handler != null && thread != null) {
-            handler.post {
-                releaseGlMasterResources()
-                thread.quitSafely()
+            val releaseGl = {
+                handler.post {
+                    releaseGlMasterResources()
+                    thread.quitSafely()
+                }
+            }
+            val pendingCleanup = cacheCleanupJob
+            if (pendingCleanup?.isCompleted == false) {
+                pendingCleanup.invokeOnCompletion { releaseGl() }
+            } else {
+                releaseGl()
             }
         }
     }
@@ -692,7 +738,8 @@ class NativeGpuPreviewEngine(
 
     private fun prepareNativeAudioIfNeeded(url: String?, startSec: Double, volume: Double) {
         if (url.isNullOrBlank()) {
-            _stateFlow.value = _stateFlow.value.copy(hasAudio = false, audioUrl = null)
+            releaseNativeAudio()
+            _stateFlow.value = _stateFlow.value.copy(hasAudio = false, audioUrl = null, audioStartSec = 0.0)
             return
         }
         audioVolume = volume.toFloat().coerceIn(0f, 1f)
@@ -721,7 +768,7 @@ class NativeGpuPreviewEngine(
                     isAudioPrepared = true
                     val vol = if (_stateFlow.value.isMuted) 0f else audioVolume
                     player.setVolume(vol, vol)
-                    if (_stateFlow.value.isPlaying) {
+                    if (_stateFlow.value.isPlaying && !_stateFlow.value.isPlayingCached60Fps) {
                         startNativeAudioAtFrame(_stateFlow.value.currentFrame)
                     }
                 }
@@ -748,7 +795,7 @@ class NativeGpuPreviewEngine(
             val vol = if (_stateFlow.value.isMuted) 0f else audioVolume
             player.setVolume(vol, vol)
             if (targetMs < player.duration || player.duration <= 0) {
-                player.seekTo(targetMs)
+                player.seekTo(targetMs.toLong(), MediaPlayer.SEEK_CLOSEST)
             }
             if (!_stateFlow.value.isMuted && !player.isPlaying) {
                 player.start()
@@ -766,7 +813,7 @@ class NativeGpuPreviewEngine(
             val targetMs = (((frameIndex.toDouble() / fps) + _stateFlow.value.audioStartSec) * 1000.0)
                 .roundToInt()
                 .coerceAtLeast(0)
-            player.seekTo(targetMs)
+            player.seekTo(targetMs.toLong(), MediaPlayer.SEEK_CLOSEST)
             if (!keepPlaying && player.isPlaying) {
                 player.pause()
             } else if (keepPlaying && !_stateFlow.value.isMuted && !player.isPlaying) {
@@ -802,7 +849,6 @@ class NativeGpuPreviewEngine(
     @SuppressLint("SetJavaScriptEnabled")
     private suspend fun prepareOffscreenVirtualDisplay(
         url: String,
-        compId: String,
         width: Int,
         height: Int
     ) {
@@ -838,50 +884,29 @@ class NativeGpuPreviewEngine(
         val readyDeferred = CompletableDeferred<String>()
         bridgeReadyRef.set(readyDeferred)
 
-        val renderConfig = RenderRequest(
-            url = url,
-            compositionId = compId,
-            width = evenW,
-            height = evenH,
-            fps = _stateFlow.value.fps,
-            startFrame = 0,
-            totalFrames = _stateFlow.value.totalFrames
-        )
+        val vd = virtualDisplay ?: throw IllegalStateException("VirtualDisplay missing")
+        val pres = OffscreenPreviewPresentation(createPresentationContext(vd.display), vd.display, evenW, evenH)
+        presentation = pres
+        pres.show()
+        val wv = pres.webView
+        offscreenWebView = wv
+        configureOffscreenWebView(wv)
+        wv.onResume()
+        wv.loadUrl(url)
 
-        withContext(Dispatchers.Main) {
-            val vd = virtualDisplay ?: throw IllegalStateException("VirtualDisplay missing")
-            var pres = presentation
-            if (pres == null || !pres.isShowing) {
-                val presCtx = createPresentationContext(vd.display)
-                pres = OffscreenPreviewPresentation(presCtx, vd.display, evenW, evenH)
-                presentation = pres
-                pres.show()
-                val wv = pres.webView
-                offscreenWebView = wv
-                configureOffscreenWebView(wv, renderConfig)
-            } else {
-                pres.updateSize(evenW, evenH)
-            }
-
-            val wv = offscreenWebView ?: throw IllegalStateException("Offscreen WebView missing")
-            wv.onResume()
-            wv.resumeTimers()
-            wv.loadUrl(url)
-        }
-
-        val metaJson = withTimeout(18_000L) {
+        val metaJson = withTimeoutOrNull(18_000L) {
             readyDeferred.await()
-        }
+        } ?: error("Waktu tunggu komposisi habis")
         applyBridgeMetadata(metaJson, evenW, evenH)
     }
 
     private suspend fun applyBridgeMetadata(metaJson: String, currentVdW: Int, currentVdH: Int) {
         try {
             val obj = JSONObject(metaJson)
-            val compId = obj.optString("compositionId", _stateFlow.value.compositionId)
-                .takeIf { it.isNotBlank() } ?: _stateFlow.value.compositionId
-            val w = obj.optInt("width", currentVdW).coerceAtLeast(160)
-            val h = obj.optInt("height", currentVdH).coerceAtLeast(160)
+            val compId = obj.optString("compositionId").takeIf { it.isNotBlank() && it != "null" }
+                ?: error("Komposisi tidak ditemukan")
+            val w = obj.optInt("width", currentVdW).coerceAtLeast(1)
+            val h = obj.optInt("height", currentVdH).coerceAtLeast(1)
             val fps = obj.optInt("fps", _stateFlow.value.fps).coerceIn(1, 120)
             val total = obj.optInt("totalFrames", _stateFlow.value.totalFrames).coerceAtLeast(1)
 
@@ -926,8 +951,10 @@ class NativeGpuPreviewEngine(
                     )
                 }
             }
+        } catch (ce: CancellationException) {
+            throw ce
         } catch (t: Throwable) {
-            Log.w(TAG, "Error parsing bridge metadata: ${t.message}")
+            throw IllegalStateException("Metadata komposisi tidak dapat dimuat", t)
         }
     }
 
@@ -958,8 +985,12 @@ class NativeGpuPreviewEngine(
             )
         }
 
-        val statsJson = withTimeout(10_000L) {
-            frameDeferred.await()
+        val statsJson = try {
+            withTimeoutOrNull(10_000L) { frameDeferred.await() }
+                ?: error("Waktu tunggu frame $frameIndex habis")
+        } finally {
+            val pending = frameReadyRef.get()
+            if (pending?.second === frameDeferred) frameReadyRef.compareAndSet(pending, null)
         }
 
         // Discover audio dynamically on frame 0/1 if it wasn't mounted during initial evaluation
@@ -968,7 +999,11 @@ class NativeGpuPreviewEngine(
                 val obj = JSONObject(statsJson)
                 val aUrl = obj.optString("audioUrl", "").takeIf { it.isNotBlank() && it != "null" }
                 if (aUrl != null) {
-                    prepareNativeAudioIfNeeded(aUrl, obj.optDouble("audioStartSec", 0.0), 1.0)
+                    prepareNativeAudioIfNeeded(
+                        aUrl,
+                        obj.optDouble("audioStartSec", 0.0),
+                        obj.optDouble("audioVolume", 1.0)
+                    )
                 }
             } catch (_: Throwable) {}
         }
@@ -1034,7 +1069,7 @@ class NativeGpuPreviewEngine(
     }
 
     @SuppressLint("SetJavaScriptEnabled")
-    private fun configureOffscreenWebView(wv: WebView, config: RenderRequest) {
+    private fun configureOffscreenWebView(wv: WebView) {
         wv.setBackgroundColor(Color.BLACK)
         wv.setLayerType(View.LAYER_TYPE_HARDWARE, null)
         wv.isVerticalScrollBarEnabled = false
@@ -1057,7 +1092,7 @@ class NativeGpuPreviewEngine(
             }
         }
 
-        wv.addJavascriptInterface(PreviewBridgeJsReceiver(), JsBridgeScript.JS_INTERFACE_NAME)
+        wv.addJavascriptInterface(PreviewBridgeJsReceiver(wv), JsBridgeScript.JS_INTERFACE_NAME)
 
         wv.webChromeClient = object : WebChromeClient() {
             override fun onConsoleMessage(consoleMessage: ConsoleMessage?): Boolean = true
@@ -1066,18 +1101,11 @@ class NativeGpuPreviewEngine(
         wv.webViewClient = object : WebViewClient() {
             override fun onPageFinished(view: WebView?, url: String?) {
                 super.onPageFinished(view, url)
-                if (released.get() || view == null || url.isNullOrBlank() || url == "about:blank") return
-                // Inject preview bootstrap + SSE hot-reload listener for `remotion-gpu dev`
-                val compIdQuoted = JSONObject.quote(_stateFlow.value.compositionId)
+                if (released.get() || view !== offscreenWebView || url.isNullOrBlank() || url == "about:blank") return
+                // The server page owns initialization and composition selection.
                 val hotReloadScript = """
                     (function() {
                       try {
-                        if (window.__REMOTION_GPU_BRIDGE__ && typeof window.__REMOTION_GPU_BRIDGE__.init === 'function') {
-                          window.__REMOTION_GPU_BRIDGE__.init({
-                            compositionId: $compIdQuoted,
-                            mode: 'preview'
-                          });
-                        }
                         if (typeof EventSource !== 'undefined' && !window.__remotionPreviewSseConnected) {
                           window.__remotionPreviewSseConnected = true;
                           var es = new EventSource('/__gpu_bridge/live-events');
@@ -1090,7 +1118,7 @@ class NativeGpuPreviewEngine(
                       } catch (e) {}
                     })();
                 """.trimIndent()
-                view.evaluateJavascript(hotReloadScript, null)
+                view?.evaluateJavascript(hotReloadScript, null)
             }
 
             override fun onReceivedError(
@@ -1099,7 +1127,7 @@ class NativeGpuPreviewEngine(
                 error: WebResourceError?
             ) {
                 super.onReceivedError(view, request, error)
-                if (request?.isForMainFrame == true) {
+                if (view === offscreenWebView && request?.isForMainFrame == true) {
                     val desc = error?.description?.toString() ?: "Server tidak merespons"
                     bridgeReadyRef.getAndSet(null)?.completeExceptionally(RuntimeException(desc))
                 }
@@ -1333,15 +1361,15 @@ class NativeGpuPreviewEngine(
         GLES20.glUseProgram(0)
     }
 
-    private fun teardownOffscreenVirtualDisplay() {
-        bridgeReadyRef.getAndSet(null)?.cancel()
-        frameReadyRef.getAndSet(null)?.second?.cancel()
-        surfaceArrivalRef.getAndSet(null)?.cancel()
-
+    private fun destroyOffscreenPage() {
         val wv = offscreenWebView
         val pres = presentation
         offscreenWebView = null
         presentation = null
+
+        bridgeReadyRef.getAndSet(null)?.cancel()
+        frameReadyRef.getAndSet(null)?.second?.cancel()
+        surfaceArrivalRef.getAndSet(null)?.cancel()
 
         val uiCleanup = Runnable {
             try {
@@ -1362,6 +1390,10 @@ class NativeGpuPreviewEngine(
             mainHandler.post(uiCleanup)
         }
 
+    }
+
+    private fun teardownOffscreenVirtualDisplay() {
+        destroyOffscreenPage()
         try {
             virtualDisplay?.release()
         } catch (_: Throwable) {}
@@ -1448,14 +1480,20 @@ class NativeGpuPreviewEngine(
         }
     }
 
-    private inner class PreviewBridgeJsReceiver {
+    private inner class PreviewBridgeJsReceiver(private val webView: WebView) {
+        private fun withCurrentPage(action: () -> Unit) {
+            mainHandler.post {
+                if (webView === offscreenWebView) action()
+            }
+        }
+
         @JavascriptInterface
-        fun onBridgeReady(metaJson: String) {
+        fun onBridgeReady(metaJson: String) = withCurrentPage {
             bridgeReadyRef.getAndSet(null)?.complete(metaJson)
         }
 
         @JavascriptInterface
-        fun onFrameReady(frameIndex: Int, statsJson: String) {
+        fun onFrameReady(frameIndex: Int, statsJson: String) = withCurrentPage {
             val pending = frameReadyRef.get()
             if (pending != null && pending.first == frameIndex) {
                 if (frameReadyRef.compareAndSet(pending, null)) {
@@ -1465,23 +1503,24 @@ class NativeGpuPreviewEngine(
         }
 
         @JavascriptInterface
-        fun onHotReload() {
-            mainHandler.post {
-                JobManager.appendLog("Perubahan kode Termux terdeteksi — memuat ulang preview GPU...")
-                connect(_stateFlow.value.serverOrigin, _stateFlow.value.compositionId)
-            }
+        fun onHotReload() = withCurrentPage {
+            JobManager.appendLog("Kode Termux berubah. Memuat ulang preview…")
+            connect()
         }
 
         @JavascriptInterface
-        fun onError(message: String) {
+        fun onError(message: String) = withCurrentPage {
             val err = RuntimeException(message)
             bridgeReadyRef.getAndSet(null)?.completeExceptionally(err)
             frameReadyRef.getAndSet(null)?.second?.completeExceptionally(err)
         }
 
         @JavascriptInterface
-        fun onFrameError(frameIndex: Int, errorJson: String) {
-            onError("Frame $frameIndex timeout/error: $errorJson")
+        fun onFrameError(frameIndex: Int, errorJson: String) = withCurrentPage {
+            val pending = frameReadyRef.get()
+            if (pending != null && pending.first == frameIndex && frameReadyRef.compareAndSet(pending, null)) {
+                pending.second.completeExceptionally(RuntimeException("Frame $frameIndex: $errorJson"))
+            }
         }
 
         @JavascriptInterface

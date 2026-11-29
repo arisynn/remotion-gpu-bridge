@@ -524,6 +524,29 @@ function buildPreviewPlayerHtml({
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
   <title>Remotion GPU Live Preview</title>
   <style>
+    :root {
+      color-scheme: light dark;
+      --canvas: #f6f8fa;
+      --surface: #fff;
+      --control: #eaf0f5;
+      --line: #d3dce4;
+      --ink: #172029;
+      --muted: #4e5c68;
+      --accent: #155b52;
+      --on-accent: #fff;
+    }
+    @media (prefers-color-scheme: dark) {
+      :root {
+        --canvas: #101318;
+        --surface: #181d25;
+        --control: #252d38;
+        --line: #3a4655;
+        --ink: #f2f6fc;
+        --muted: #abbac9;
+        --accent: #87e6d1;
+        --on-accent: #062822;
+      }
+    }
     * { box-sizing: border-box; }
     html, body {
       margin: 0;
@@ -531,8 +554,8 @@ function buildPreviewPlayerHtml({
       width: 100%;
       height: 100%;
       overflow: hidden;
-      background: #0B0A0D;
-      color: #F4EFE8;
+      background: var(--canvas);
+      color: var(--ink);
       font-family: system-ui, -apple-system, sans-serif;
       -webkit-font-smoothing: antialiased;
     }
@@ -540,7 +563,7 @@ function buildPreviewPlayerHtml({
       position: fixed;
       inset: 0 0 68px 0;
       overflow: hidden;
-      background: #0B0A0D;
+      background: var(--canvas);
     }
     #stage-scaler {
       position: absolute;
@@ -551,7 +574,7 @@ function buildPreviewPlayerHtml({
       background: #000000;
       border-radius: 10px;
       overflow: hidden;
-      box-shadow: 0 12px 36px rgba(0, 0, 0, 0.6);
+      box-shadow: 0 12px 36px rgba(0, 0, 0, 0.22);
     }
     #video-container, #root {
       position: relative;
@@ -563,8 +586,8 @@ function buildPreviewPlayerHtml({
       right: 0;
       bottom: 0;
       height: 68px;
-      background: #141218;
-      border-top: 1px solid #2B2635;
+      background: var(--surface);
+      border-top: 1px solid var(--line);
       display: flex;
       flex-direction: column;
       justify-content: center;
@@ -578,8 +601,8 @@ function buildPreviewPlayerHtml({
       gap: 7px;
     }
     .hud-btn {
-      background: #E8A86B;
-      color: #0B0A0D;
+      background: var(--accent);
+      color: var(--on-accent);
       border: none;
       border-radius: 7px;
       font-weight: 700;
@@ -588,9 +611,9 @@ function buildPreviewPlayerHtml({
       cursor: pointer;
     }
     .hud-btn-secondary {
-      background: #1E1B24;
-      color: #F4EFE8;
-      border: 1px solid #2B2635;
+      background: var(--control);
+      color: var(--ink);
+      border: 1px solid var(--line);
       border-radius: 7px;
       font-weight: 700;
       font-size: 11.5px;
@@ -598,18 +621,20 @@ function buildPreviewPlayerHtml({
       cursor: pointer;
     }
     .hud-select {
-      background: #1E1B24;
-      color: #F4EFE8;
-      border: 1px solid #2B2635;
+      background: var(--control);
+      color: var(--ink);
+      border: 1px solid var(--line);
       border-radius: 7px;
       font-size: 11.5px;
       padding: 4px 6px;
-      max-width: 145px;
+      flex: 1;
+      min-width: 0;
+      max-width: 280px;
     }
     .hud-meta {
       font-family: ui-monospace, monospace;
       font-size: 11px;
-      color: #A69C93;
+      color: var(--muted);
       margin-left: auto;
       white-space: nowrap;
     }
@@ -622,7 +647,7 @@ function buildPreviewPlayerHtml({
     }
     #scrubber {
       width: 100%;
-      accent-color: #E8A86B;
+      accent-color: var(--accent);
       margin: 0;
       height: 16px;
     }
@@ -642,10 +667,10 @@ function buildPreviewPlayerHtml({
       <span id="live-dot" class="live-dot" title="Connected to Termux dev session"></span>
       <button id="play-btn" class="hud-btn">Play</button>
       <button id="mute-btn" class="hud-btn-secondary" title="Toggle Audio">Vol</button>
-      <select id="comp-select" class="hud-select"></select>
+      <select id="comp-select" class="hud-select" aria-label="Composition"></select>
       <span id="frame-label" class="hud-meta">0 / 120 · 60fps</span>
     </div>
-    <input id="scrubber" type="range" min="0" max="119" value="0" />
+    <input id="scrubber" aria-label="Frame" type="range" min="0" max="119" value="0" />
   </div>
   ${scripts.join("\n  ")}
   <script>
@@ -658,7 +683,6 @@ function buildPreviewPlayerHtml({
       const scrubber = document.getElementById("scrubber");
       const frameLabel = document.getElementById("frame-label");
       const compSelect = document.getElementById("comp-select");
-      const liveDot = document.getElementById("live-dot");
 
       let playing = false;
       let muted = false;
@@ -678,6 +702,7 @@ function buildPreviewPlayerHtml({
         if (typeof window.remotion_collectAssets === "function") {
           try {
             const collected = window.remotion_collectAssets() || [];
+            latestAudioAssets.clear();
             if (collected.length > 0) {
               for (const asset of collected) {
                 if (asset && asset.type === "audio" && asset.src) {
@@ -832,16 +857,21 @@ function buildPreviewPlayerHtml({
       }
 
       const bridge = await waitForBridgeInit();
-      const st = bridge ? bridge.getState() : {};
+      if (!bridge?.getState().initialized) {
+        frameLabel.textContent = "Preview unavailable";
+        playBtn.disabled = true;
+        muteBtn.disabled = true;
+        scrubber.disabled = true;
+        return;
+      }
+      const st = bridge.getState();
       compW = st.width || compW;
       compH = st.height || compH;
       fps = st.fps || fps;
       totalFrames = st.totalFrames || totalFrames;
       fitStage();
 
-      const names = typeof window.remotion_getCompositionNames === "function"
-        ? window.remotion_getCompositionNames()
-        : (st.compositionId ? [st.compositionId] : []);
+      const names = st.compositions || (st.compositionId ? [st.compositionId] : []);
       compSelect.innerHTML = "";
       for (const name of names) {
         const opt = document.createElement("option");

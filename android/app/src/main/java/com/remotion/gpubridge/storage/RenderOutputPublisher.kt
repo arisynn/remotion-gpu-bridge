@@ -22,7 +22,7 @@ data class PublishedOutput(
 
 /**
  * Publishes rendered MP4 files from private cache storage into the user-visible
- * Download/Remotion_Renders/ directory using Scoped Storage MediaStore on API 29–35
+ * Download/Remotion_Renders/ directory using Scoped Storage MediaStore on API 29+
  * (requiring zero storage permissions) with a legacy fallback on API 26–28.
  */
 object RenderOutputPublisher {
@@ -154,18 +154,6 @@ object RenderOutputPublisher {
         val resolver = context.contentResolver
         val relativePath = "${Environment.DIRECTORY_DOWNLOADS}/$SUBDIR_NAME"
 
-        // Remove any previous MediaStore entry owned by this app with the exact same name
-        // to avoid creating "(1).mp4" duplicates on re-renders.
-        try {
-            resolver.delete(
-                MediaStore.Downloads.EXTERNAL_CONTENT_URI,
-                "${MediaStore.MediaColumns.DISPLAY_NAME} = ? AND (${MediaStore.MediaColumns.RELATIVE_PATH} = ? OR ${MediaStore.MediaColumns.RELATIVE_PATH} = ?)",
-                arrayOf(safeName, relativePath, "$relativePath/")
-            )
-        } catch (_: Throwable) {
-            // Non-fatal if another app owns an entry with this name
-        }
-
         val values = ContentValues().apply {
             put(MediaStore.MediaColumns.DISPLAY_NAME, safeName)
             put(MediaStore.MediaColumns.MIME_TYPE, "video/mp4")
@@ -196,11 +184,15 @@ object RenderOutputPublisher {
             val doneValues = ContentValues().apply {
                 put(MediaStore.MediaColumns.IS_PENDING, 0)
             }
-            resolver.update(uri, doneValues, null, null)
+            check(resolver.update(uri, doneValues, null, null) > 0) { "MediaStore entry was not finalized" }
 
+            val displayName = runCatching {
+                resolver.query(uri, arrayOf(MediaStore.MediaColumns.DISPLAY_NAME), null, null, null)
+                    ?.use { if (it.moveToFirst()) it.getString(0) else null }
+            }.getOrNull() ?: safeName
             // Trigger MediaScanner on the public file path so OEM Gallery apps (Xiaomi HyperOS, Google Photos)
             // immediately index the MP4 under MediaStore.Video as well as Downloads.
-            val publicFilePath = "/storage/emulated/0/$relativePath/$safeName"
+            val publicFilePath = "/storage/emulated/0/$relativePath/$displayName"
             val videoUriRef = AtomicReference<Uri?>(null)
             try {
                 val scanLatch = CountDownLatch(1)
@@ -217,10 +209,12 @@ object RenderOutputPublisher {
                 // Non-fatal
             }
 
-            val finalUri = videoUriRef.get() ?: uri
-            Log.i(TAG, "Published MP4 to MediaStore: $relativePath/$safeName ($fileSize bytes) uri=$finalUri")
+            val finalUri = videoUriRef.get()?.takeIf { candidate ->
+                runCatching { resolver.openFileDescriptor(candidate, "r")?.use { true } }.getOrNull() == true
+            } ?: uri
+            Log.i(TAG, "Published MP4 to MediaStore: $relativePath/$displayName ($fileSize bytes) uri=$finalUri")
             PublishedOutput(
-                displayPath = "$relativePath/$safeName",
+                displayPath = "$relativePath/$displayName",
                 contentUri = finalUri.toString(),
                 bytesWritten = fileSize
             )

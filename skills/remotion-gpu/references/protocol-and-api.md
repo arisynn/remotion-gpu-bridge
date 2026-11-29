@@ -6,11 +6,11 @@ Configurable via `REMOTION_GPU_HOST`, `REMOTION_GPU_PORT`, and optional `REMOTIO
 
 | Endpoint | Method | Purpose |
 | :--- | :--- | :--- |
-| `/health` | `GET` | Service version, `protocolVersion` (`"1.0"`), current `state`, `uptimeSec`, `authRequired`, credits (`developer: "Karisyono"`, `instagram: "@kryn.yon"`) |
-| `/device` | `GET` | Manufacturer, model, `androidApi`, `abi`, `gpuRenderer`, `gpuVendor`, `webviewVersion`, hardware/software `encoders[]`, `outputDir`, `freeBytes` |
+| `/health` | `GET` | Service version, `protocolVersion` (`"1.0"`), current `state`, `uptimeSec`, `authRequired`, credits (`developer: "Karisyono"`, `instagram: "@kryn.yon"`, `github: "arisynn/remotion-gpu-bridge"`) |
+| `/device` | `GET` | Manufacturer, model, `androidApi`, `abi`, `gpuRenderer`, `gpuVendor`, `webviewVersion`, hardware/software `encoders[]`, `outputDir`, `freeBytes`, and the same credits as `/health` |
 | `/preview` | `POST` | JSON `{ url, title, fullscreen, bringToFront }` → loads URL in Tab 1 (`Preview`) |
 | `/render` | `POST` | JSON `{ url, compositionId, width, height, fps, startFrame, totalFrames, codec, bitrate, captureMode, deviceScaleFactor, timeoutPerFrameMs, outputFilename, publishToGallery, inputProps }` → `202 Accepted` `{ jobId, downloadUrl, outputPath, status }`. Pass `publishToGallery: false` when muxing audio in CLI so raw mute video stays in APK cache only. |
-| `/status` | `GET` | Current active or last `JobStatus` (`state`, `frame`, `totalFrames`, `pct`, `fpsRate`, `avgFrameMs`, `elapsedSec`, `etaSec`, `captureBackend`, `outputPath`, `contentUri`, `downloadUrl`, `publishedToGallery`, `hasAudio`, `error`) |
+| `/status` | `GET` | Current active or last `JobStatus` (`state`, `frame`, `totalFrames`, `pct`, `fpsRate`, `avgFrameMs`, `elapsedSec`, `etaSec`, `captureBackend`, `outputPath`, `contentUri`, `downloadUrl`, `publishedToGallery`, `finalVideoReady`, `hasAudio`, `error`) |
 | `/jobs/:jobId` | `GET` | Query status of a specific `jobId` |
 | `/events` | `GET` | Server-Sent Events (`text/event-stream`): `status.snapshot`, `job.started`, `job.progress`, `job.completed`, `job.published`, `job.failed`, `job.cancelled`, `preview.updated`, `heartbeat` |
 | `/cancel` | `POST` | Cancels the currently active render job (`POST /jobs/:jobId/cancel` also supported) |
@@ -36,7 +36,7 @@ am start -a android.intent.action.VIEW -d "remotiongpu://status" com.remotion.gp
 - **Frame-Gated OpenGL Native GPU Preview Engine (`v1.2.0+`):**
   - Instead of rendering an onscreen `dpr = 3.0` WebView with CSS `transform: scale()` (which causes `3240x5760` composited layer VRAM spikes and black checkerboard tile evictions on mobile GPUs), `NativeGpuPreviewEngine.kt` normalizes any preview URL (`http://127.0.0.1:3000` or `/preview-player`) to `/render-bridge?mode=preview` and loads it inside an offscreen **160-DPI (`dpr = 1.0`) `VirtualDisplay`** (reducing GPU tile memory by **9x–36x**).
   - A dedicated `GlPreviewThread` with a single Master `EGLContext` performs **Frame-Gated `eglSwapBuffers()`** onto an onscreen Android `TextureView` *only after* `onFrameReady` (`img.decode()` + `delayRender()`) and `postVisualStateCallback` confirm 100% tile readiness.
-  - **One-Tap `⚡ 60fps` Zero-Copy Dual-Surface OpenGL Tee:** Blits the same OES texture simultaneously to the onscreen `TextureView` and a hardware `MediaCodec` H.264 encoder (`preview_cache.mp4`), filling a green cache bar on the native timeline and playing back at a locked **60.0 fps** with synced native Android `MediaPlayer` audio.
+  - **One-Tap `⚡ 60fps` Zero-Copy Dual-Surface OpenGL Tee:** Blits the same OES texture simultaneously to the onscreen `TextureView` and a hardware `MediaCodec` H.264 encoder (a per-composition MP4 in private cache), filling a green cache bar on the native timeline and playing back at a locked **60.0 fps** with synced native Android `MediaPlayer` audio.
   - **SSE Hot-Reload:** Listens to `/__gpu_bridge/live-events` (`event: reload`) and automatically refreshes the offscreen `VirtualDisplay` + blits the updated current frame onto the native `TextureView` whenever `.tsx` files are saved in Termux.
 
 To render real Remotion v4 compositions (full React DOM, `<Img>`, `<Audio>`, `delayRender()`, `spring()`, `interpolate()`, SVG, Lottie, WebGL) without Remotion Studio UI chrome:
@@ -49,10 +49,11 @@ To render real Remotion v4 compositions (full React DOM, `<Img>`, `<Audio>`, `de
    - `window.remotion_staticFiles`, `window.remotion_staticBase = "/public"`, `window.remotion_publicPath = "./"`
 2. Mount target composition via `bridge-client.js`:
    - `window.remotion_setBundleMode({ type: "evaluation" })`
+   - Read and retain `window.remotion_getCompositionNames()` after the evaluation root registers.
    - `const meta = await window.remotion_calculateComposition(compId)`
    - `window.remotion_setBundleMode({ type: "composition", compositionName: compId, ...meta })`
 3. Seek deterministically per frame:
-   - `window.remotion_setMediaEnabled(true, isPreview)`
+   - Configure media once with `window.remotion_setMediaEnabled(true, isPreview)`.
    - `window.remotion_setFrame(frameIndex, compId, 0)`
    - Await open `delayRender()` handles, `document.fonts.ready`, `img.decode()`, `video` readyState, CSS animations scrub, WebGL `gl.finish()`, and `requestAnimationFrame`.
    - Notify Kotlin via `window.AndroidGpuBridge.onFrameReady(frameIndex, statsJson)`.

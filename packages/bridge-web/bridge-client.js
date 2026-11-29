@@ -15,7 +15,7 @@
   if (typeof window === "undefined") return;
   if (window.__REMOTION_GPU_BRIDGE__ && window.__REMOTION_GPU_BRIDGE__.__installed) return;
 
-  const BRIDGE_VERSION = "1.2";
+  const BRIDGE_VERSION = "1.3";
   const trackedWebGlContexts = new Set();
   const customDelayHandles = new Set();
   const preloadedImageCache = new Map();
@@ -124,6 +124,7 @@
     disposed: false,
     mode: "render",
     compositionId: null,
+    compositions: [],
     width: 720,
     height: 1280,
     fps: 60,
@@ -157,6 +158,11 @@
   function applyViewportSizing(width, height) {
     if (!width || !height) return;
     try {
+      if (window.location.pathname === "/render-bridge") {
+        document.querySelector('meta[name="viewport"]')?.setAttribute(
+          "content", `width=${width}, initial-scale=1, maximum-scale=1, user-scalable=no`
+        );
+      }
       const root = document.documentElement;
       if (root) {
         root.style.margin = "0";
@@ -185,43 +191,44 @@
   }
 
   async function mountNativeCompositionIfNeeded(timeoutMs = 15000) {
-    if (typeof window.remotion_setFrame === "function" || state.playerRef) {
-      return true;
-    }
+    const hasBundleRuntime = () => typeof window.remotion_setBundleMode === "function" &&
+      typeof window.remotion_calculateComposition === "function";
+    const expectsBundle = Boolean(window.__REMOTION_GPU_BRIDGE_CONFIG__);
 
-    // Wait for bundle.js to register Remotion's setBundleMode + calculateComposition
+    // Recent Remotion versions expose setFrame before mounting the evaluation root.
     const start = performance.now();
     while (performance.now() - start < timeoutMs) {
       if (state.disposed) return false;
       if (
-        typeof window.remotion_setFrame === "function" ||
-        state.playerRef ||
-        (typeof window.remotion_setBundleMode === "function" &&
-          typeof window.remotion_calculateComposition === "function")
+        hasBundleRuntime() || state.playerRef ||
+        (!expectsBundle && typeof window.remotion_setFrame === "function")
       ) {
         break;
       }
       await sleep(15);
     }
 
-    if (
-      typeof window.remotion_setBundleMode === "function" &&
-      typeof window.remotion_calculateComposition === "function" &&
-      typeof window.remotion_setFrame !== "function"
-    ) {
+    if (hasBundleRuntime() && (expectsBundle || typeof window.remotion_setFrame !== "function")) {
       // Step 1: Mount <Root /> in evaluation mode so CompositionManager collects <Composition>s
       window.remotion_setBundleMode({ type: "evaluation" });
-      await waitForDelayRenderHandles(performance.now() + 8000);
       await nextRaf();
-
-      const names =
-        typeof window.remotion_getCompositionNames === "function"
-          ? window.remotion_getCompositionNames()
-          : [];
+      const deadline = performance.now() + Math.min(timeoutMs, 8000);
+      if (typeof window.remotion_getCompositionNames === "function") {
+        do {
+          await waitForDelayRenderHandles(deadline);
+          try {
+            state.compositions = [...window.remotion_getCompositionNames()];
+          } catch (error) {
+            if (performance.now() >= deadline) throw error;
+          }
+          if (state.compositions.length > 0) break;
+          await nextRaf();
+        } while (!state.disposed && performance.now() < deadline);
+      }
       const targetCompId =
         state.compositionId ||
         window.remotion_compositionId ||
-        (names.length > 0 ? names[0] : null);
+        state.compositions[0] || null;
 
       if (targetCompId) {
         state.compositionId = targetCompId;
@@ -251,7 +258,9 @@
             serializedResolvedPropsWithSchema:
               meta.serializedResolvedPropsWithCustomSchema || "{}",
           });
-          await waitForDelayRenderHandles(performance.now() + 8000);
+          await nextRaf();
+          const mounted = await waitForDelayRenderHandles(performance.now() + 8000);
+          if (mounted.timedOut) throw new Error(`Timed out mounting ${targetCompId}`);
           await nextRaf();
         }
       }
@@ -357,21 +366,6 @@
         };
       }
 
-      const list = Array.isArray(window.remotion_staticFiles) ? window.remotion_staticFiles : [];
-      const audioExts = [".mp3", ".wav", ".m4a", ".aac", ".ogg", ".flac"];
-      const match = list.find((item) => {
-        if (!item || typeof item.src !== "string") return false;
-        const clean = item.src.split("?")[0].toLowerCase();
-        return audioExts.some((ext) => clean.endsWith(ext));
-      });
-      if (match && match.src) {
-        return {
-          audioUrl: new URL(match.src, window.location.href).href,
-          audioStartSec: 0,
-          audioVolume: 1,
-          audioPlaybackRate: 1,
-        };
-      }
     } catch {
       // Ignore audio discovery errors
     }
@@ -504,7 +498,7 @@
     if (typeof window.remotion_setFrame === "function") {
       if (!mediaEnabledConfigured && typeof window.remotion_setMediaEnabled === "function") {
         mediaEnabledConfigured = true;
-        window.remotion_setMediaEnabled(true, false);
+        window.remotion_setMediaEnabled(true, state.mode === "preview");
       }
       // Remotion headless accepts (frame, compositionId, ...); extra args are ignored by 1-arg versions
       window.remotion_setFrame(frameIndex, compId, 0);
@@ -529,7 +523,18 @@
     return "event";
   }
 
-  async function init(config = {}) {
+  let initialization;
+  function init(config = {}) {
+    // Android capture bootstrap and DOMContentLoaded can both request initialization.
+    initialization ??= initialize(config).catch((error) => {
+      initialization = undefined;
+      safeAndroidCall("onError", error.message || String(error));
+      throw error;
+    });
+    return initialization;
+  }
+
+  async function initialize(config) {
     state.disposed = false;
 
     const merged = {
@@ -552,17 +557,19 @@
       applyViewportSizing(state.width, state.height);
     }
 
-    await waitForRemotionRuntime(Math.min(state.timeoutPerFrameMs, 15000));
+    const runtimeReady = await waitForRemotionRuntime(Math.min(state.timeoutPerFrameMs, 15000));
+    if (!runtimeReady && window.__REMOTION_GPU_BRIDGE_CONFIG__) {
+      throw new Error("Remotion runtime did not mount a composition");
+    }
     await preloadStaticAssets(4500);
     await waitForFonts(3000);
     await doubleRaf();
 
     state.initialized = true;
 
-    const compositions =
-      typeof window.remotion_getCompositionNames === "function"
-        ? window.remotion_getCompositionNames()
-        : (state.compositionId ? [state.compositionId] : []);
+    if (state.compositions.length === 0 && state.compositionId) {
+      state.compositions = [state.compositionId];
+    }
     const audioInfo = discoverAudioInfo();
 
     const result = {
@@ -570,7 +577,7 @@
       version: BRIDGE_VERSION,
       mode: state.mode,
       compositionId: state.compositionId || window.remotion_compositionId || null,
-      compositions,
+      compositions: [...state.compositions],
       width: state.width,
       height: state.height,
       fps: state.fps,
@@ -660,7 +667,7 @@
       webglFlushed,
       timedOut: Boolean(delayResult.timedOut || performance.now() >= deadline),
       method,
-      ...(audioInfo ? { audioUrl: audioInfo.audioUrl, audioStartSec: audioInfo.audioStartSec } : {}),
+      ...(audioInfo || {}),
     };
 
     // Only emit Android callback if this seek was not superseded by a newer seek.
@@ -685,7 +692,7 @@
   function registerPlayer(playerRef) {
     state.playerRef = playerRef || null;
     if (playerRef && !state.bridgeReadyNotified) {
-      void init();
+      void init().catch(console.error);
     }
   }
 
@@ -712,6 +719,7 @@
       disposed: state.disposed,
       mode: state.mode,
       compositionId: state.compositionId,
+      compositions: [...state.compositions],
       width: state.width,
       height: state.height,
       fps: state.fps,
@@ -726,6 +734,7 @@
 
   function dispose() {
     state.disposed = true;
+    initialization = undefined;
     state.playerRef = null;
     state.inputPropsListeners.clear();
     customDelayHandles.clear();
@@ -750,7 +759,7 @@
   const autoStart = () => {
     if (state.initialized || state.disposed) return;
     if (window.__REMOTION_GPU_BRIDGE_CONFIG__ || getNativeBridge()) {
-      void init(window.__REMOTION_GPU_BRIDGE_CONFIG__ || {});
+      void init().catch(console.error);
     }
   };
 

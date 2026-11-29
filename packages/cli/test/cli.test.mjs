@@ -96,7 +96,7 @@ test("MCP stdio server responds to initialize and tools/list", async () => {
 
   assert.equal(responses[0].id, 1);
   assert.equal(responses[0].result.serverInfo.name, "remotion-gpu-bridge");
-  assert.equal(responses[0].result.serverInfo.version, "1.2.0");
+  assert.equal(responses[0].result.serverInfo.version, "1.3.0");
 
   assert.equal(responses[1].id, 2);
   const toolNames = responses[1].result.tools.map((t) => t.name);
